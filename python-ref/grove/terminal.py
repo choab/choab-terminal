@@ -41,15 +41,22 @@ class Terminal(Vte.Terminal):
     """A VTE terminal that knows its folder, its command and how to look."""
 
     def __init__(self, config: Config, cwd: str, command: str = "",
-                 mode: str = "run", on_title=None, on_exit=None, on_bell=None):
+                 mode: str = "run", on_title=None, on_exit=None, on_bell=None,
+                 terminal_id: str = "", theme_override: str = "",
+                 on_meta=None):
         super().__init__()
         self.config = config
         self.command = command or ""
         self.mode = mode if mode in ("run", "type", "skip") else "run"
         self.pending_text = self.command if self.mode == "type" and self.command else ""
+        # stable alias (e.g. "web", "t1") so tools/agents can address this
+        # terminal directly; theme_override is a theme id or "" for inherit
+        self.terminal_id = (terminal_id or "").strip()
+        self.theme_override = theme_override or ""
         self._on_title = on_title
         self._on_exit = on_exit
         self._on_bell = on_bell
+        self._on_meta = on_meta
         self._cwd = cwd or str(Path.home())
         self._child_pid = -1
         self._spawned = False
@@ -100,7 +107,7 @@ class Terminal(Vte.Terminal):
         self.apply_theme()
 
     def apply_theme(self):
-        theme = get_theme(self.config.get("theme"))
+        theme = get_theme(self.theme_override or self.config.get("theme"))
         if theme.custom:
             fg, bg, palette = theme.term_fg, theme.term_bg, theme.palette
         else:
@@ -264,7 +271,17 @@ class Terminal(Vte.Terminal):
         node = {"type": "term", "cwd": self.get_cwd(), "command": self.command}
         if self.mode != "run":
             node["mode"] = self.mode
+        if self.terminal_id:
+            node["id"] = self.terminal_id
+        if self.theme_override:
+            node["theme"] = self.theme_override
         return node
+
+    def set_meta(self, terminal_id: str = "", theme_override: str = ""):
+        """Update alias/theme live (right-click edit / CLI) and repaint."""
+        self.terminal_id = (terminal_id or "").strip()
+        self.theme_override = theme_override or ""
+        self.apply_theme()
 
     # -- clipboard / menu ------------------------------------------------
     def copy_text(self):
@@ -282,6 +299,7 @@ class Terminal(Vte.Terminal):
             ("Paste", self.paste_text, "edit-paste-symbolic"),
             ("Select All", self._select_all, "edit-select-all-symbolic"),
             ("Clear", self._clear, "user-trash-symbolic"),
+            ("Edit ID / Theme…", self._edit_meta, "document-edit-symbolic"),
         ]
         for label, callback, icon in items:
             button = Gtk.Button()
@@ -296,6 +314,10 @@ class Terminal(Vte.Terminal):
         popover.set_child(box)
         popover.set_parent(self)
         return popover
+
+    def _edit_meta(self):
+        if self._on_meta:
+            self._on_meta(self)
 
     def _select_all(self):
         Vte.Terminal.select_all(self)

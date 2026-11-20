@@ -40,7 +40,7 @@ VERSION = 1
 MODES = ("ask", "run", "type", "skip")
 DOCUMENT_KEYS = {"format", "version", "name", "commands", "window", "tabs"}
 TAB_KEYS = {"title", "layout"}
-TERMINAL_KEYS = {"type", "cwd", "command", "mode", "title"}
+TERMINAL_KEYS = {"type", "cwd", "command", "mode", "title", "id", "theme"}
 SPLIT_KEYS = {"type", "orientation", "ratio", "a", "b"}
 
 DEFAULT_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "grove" / "layouts"
@@ -64,9 +64,13 @@ keys
   commands   ask | run | type | skip      default for every command
   tabs[].title                            tab label
   tabs[].layout                           terminal or split node
-  node type=terminal   cwd, command, mode, title
+  node type=terminal   cwd, command, mode, title, id, theme
   node type=split      orientation h|v, ratio 0.1-0.9, a, b
   mode        ask | run | type | skip     per-terminal override
+  id          short alias for this terminal, e.g. "web" or "t1"; tabs show
+              "<tab> | <id>" and tools can address it as grove --terminal <id>
+  theme       theme id for this terminal only, e.g. "dracula"; omit or
+              "inherit" to follow the window theme
 
 "type" writes the command at the prompt without running it; "skip" ignores the
 command entirely. "~" and $VARS are expanded in cwd.
@@ -144,6 +148,7 @@ def validate(document) -> list[str]:
     if not isinstance(tabs, list) or not tabs:
         problems.append("tabs must be a non-empty list")
         return problems
+    seen_ids: dict[str, str] = {}
     for index, tab in enumerate(tabs):
         where = f"tabs[{index}]"
         if not isinstance(tab, dict):
@@ -156,7 +161,26 @@ def validate(document) -> list[str]:
             problems.append(f"{where}.layout is missing")
             continue
         problems.extend(_validate_node(tree, f"{where}.layout"))
+        for tool_id, at in _collect_ids(tree, f"{where}.layout"):
+            if tool_id in seen_ids:
+                problems.append(f"duplicate terminal id {tool_id!r} at {at}"
+                                f" (first used at {seen_ids[tool_id]})")
+            else:
+                seen_ids[tool_id] = at
     return problems
+
+
+def _collect_ids(node, where: str) -> list[tuple[str, str]]:
+    if not isinstance(node, dict):
+        return []
+    if node.get("type") == "split":
+        found = []
+        for side in ("a", "b"):
+            if side in node:
+                found.extend(_collect_ids(node[side], f"{where}.{side}"))
+        return found
+    tool_id = node.get("id")
+    return [(tool_id, where)] if tool_id else []
 
 
 def _validate_node(node, where: str) -> list[str]:
@@ -167,13 +191,28 @@ def _validate_node(node, where: str) -> list[str]:
     if kind in ("terminal", "term"):
         for key in sorted(set(node) - TERMINAL_KEYS):
             problems.append(f"unknown key {key!r} in {where} (terminals take "
-                            "cwd, command, mode, title)")
+                            "cwd, command, mode, title, id, theme)")
         if "cwd" in node and not isinstance(node["cwd"], str):
             problems.append(f"{where}.cwd must be a string")
         if "command" in node and not isinstance(node["command"], str):
             problems.append(f"{where}.command must be a string")
         if node.get("mode") not in (None, *MODES):
             problems.append(f"{where}.mode must be one of {', '.join(MODES)}")
+        if "id" in node and node["id"] not in (None, ""):
+            tool_id = node["id"]
+            if not isinstance(tool_id, str):
+                problems.append(f"{where}.id must be a string")
+            elif any(ch.isspace() for ch in tool_id) or "/" in tool_id:
+                problems.append(f"{where}.id {tool_id!r} must be a single token"
+                                " (no spaces, no /)")
+        if "theme" in node and node["theme"] not in (None, "", "inherit", "system"):
+            # imported lazily to keep themes independent of layouts
+            try:
+                from .themes import THEMES
+            except ImportError:  # pragma: no cover - themes always exists
+                THEMES = {}
+            if node["theme"] not in THEMES:
+                problems.append(f"{where}.theme {node['theme']!r} is not a known theme")
         return problems
     if kind == "split":
         for key in sorted(set(node) - SPLIT_KEYS):
@@ -228,10 +267,9 @@ def _normalise_node(node: dict) -> dict:
         }
     out = {"type": "terminal", "cwd": node.get("cwd") or "~",
            "command": node.get("command") or ""}
-    if node.get("title"):
-        out["title"] = node["title"]
-    if node.get("mode"):
-        out["mode"] = node["mode"]
+    for key in ("title", "mode", "id", "theme"):
+        if node.get(key):
+            out[key] = node[key]
     return out
 
 
@@ -262,8 +300,9 @@ def _from_tree(tree: dict) -> dict:
                 "b": _from_tree(tree.get("b") or {})}
     node = {"type": "terminal", "cwd": tree.get("cwd") or "~",
             "command": tree.get("command") or ""}
-    if tree.get("mode"):
-        node["mode"] = tree["mode"]
+    for key in ("mode", "id", "theme", "title"):
+        if tree.get(key):
+            node[key] = tree[key]
     return node
 
 
@@ -290,8 +329,12 @@ def _resolve_node(node: dict, default: str) -> dict:
                 "a": _resolve_node(node["a"], default),
                 "b": _resolve_node(node["b"], default)}
     node_mode = node.get("mode") if node.get("mode") not in (None, "ask") else default
-    return {"type": "term", "cwd": node.get("cwd") or "~",
-            "command": node.get("command") or "", "mode": node_mode}
+    resolved = {"type": "term", "cwd": node.get("cwd") or "~",
+                "command": node.get("command") or "", "mode": node_mode}
+    for key in ("id", "theme", "title"):
+        if node.get(key):
+            resolved[key] = node[key]
+    return resolved
 
 
 def has_commands(document: dict) -> bool:

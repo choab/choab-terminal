@@ -108,6 +108,7 @@ class Window(Adw.ApplicationWindow):
         self._sidebar_ready = False
         self._removing_layout = False
         self._command_dialog = None
+        self._pending_save_layout = None
         self.set_default_size(1150, 740)
         self.set_size_request(560, 360)
         self.add_css_class("grove-window")
@@ -582,9 +583,12 @@ class Window(Adw.ApplicationWindow):
             cwd=cwd if os.path.isdir(cwd) else str(Path.home()),
             command=layout.get("command") or "",
             mode=layout.get("mode") or "run",
+            terminal_id=layout.get("id") or "",
+            theme_override=layout.get("theme") or "",
             on_title=self._terminal_title_changed,
             on_exit=self._terminal_exited,
             on_bell=self._terminal_belled,
+            on_meta=self._edit_terminal_meta,
         )
 
     def new_pane_terminal(self, cwd: str | None = None, command: str = "") -> Terminal:
@@ -606,6 +610,7 @@ class Window(Adw.ApplicationWindow):
         terminal = self.new_pane_terminal(cwd, command)
         group.attach_first(terminal)
         page = layout.tab_view.append(group)
+        group.on_pane_focus = lambda _t, g=group, p=page: self._label_page(p, g)
         self._label_page(page, group)
         if select:
             layout.tab_view.set_selected_page(page)
@@ -623,6 +628,7 @@ class Window(Adw.ApplicationWindow):
         group.set_child(widget)
         group.adopt()
         page = layout.tab_view.append(group)
+        group.on_pane_focus = lambda _t, g=group, p=page: self._label_page(p, g)
         self._label_page(page, group)
         if title:
             page.fixed_title = title
@@ -634,11 +640,31 @@ class Window(Adw.ApplicationWindow):
         return page
 
     # -- layout documents ----------------------------------------------
-    def document_snapshot(self, name: str = "layout", commands: str = "ask") -> dict:
-        state = self.serialize()
-        return layouts.document_from_state(
-            name, state.get("tabs") or [], commands=commands,
+    def snapshot_layout(self, layout: RunningLayout) -> dict:
+        """Build a layout document from one layout's current tabs/panes."""
+        tabs: list = []
+        titles: list = []
+        for page in layout.pages():
+            group = page.get_child()
+            if isinstance(group, PaneGroup):
+                tree = group.serialize()
+                if tree:
+                    tabs.append(tree)
+                    titles.append(getattr(page, "fixed_title", None))
+        document = layouts.document_from_state(
+            layout.name, tabs, commands="ask",
             size=self.get_default_size(), sidebar=self._sidebar_width())
+        for index, title in enumerate(titles):
+            if title and index < len(document["tabs"]):
+                document["tabs"][index]["title"] = title
+        return document
+
+    def document_snapshot(self, name: str = "layout", commands: str = "ask") -> dict:
+        layout = self.active_layout
+        document = self.snapshot_layout(layout) if layout is not None else layouts.document_from_state(name, [])
+        document["name"] = name
+        document["commands"] = commands if commands in layouts.MODES else "ask"
+        return document
 
     def load_document(self, document: dict, mode: str | None = None,
                       name: str | None = None, path: str | None = None) -> RunningLayout:
@@ -740,7 +766,10 @@ class Window(Adw.ApplicationWindow):
     def open_layouts_here(self, document: dict, mode: str, path: str | None = None):
         self.load_document(document, mode, path=path)
 
-    def save_layout_as(self):
+    def save_layout_as(self, layout: RunningLayout | None = None):
+        # the row's three-dots menu passes its own layout; the main menu does
+        # not, so it falls back to the active one
+        self._pending_save_layout = layout or self.active_layout
         dialog = Gtk.FileDialog(title="Save layout as")
         name = (self.config.get("last-layout") or "layout").replace(" ", "-")
         dialog.set_initial_name(f"{name}.json")
@@ -756,15 +785,27 @@ class Window(Adw.ApplicationWindow):
             return
         path = file.get_path()
         name = Path(path).stem
+        target = getattr(self, "_pending_save_layout", None) or self.active_layout
         try:
-            layouts.write_file(path, self.document_snapshot(name))
+            snapshot = self.snapshot_layout(target) if target is not None else self.document_snapshot(name)
+            snapshot["name"] = name
+            layouts.write_file(path, snapshot)
         except OSError as exc:
             self._show_layout_error(f"cannot write {path}: {exc}")
             return
         self.config.set("last-layout", name)
 
     def edit_current_layout(self):
-        self.edit_document(self.document_snapshot(self.config.get("last-layout") or "layout"))
+        if self.active_layout is not None:
+            self.edit_layout(self.active_layout)
+        else:
+            self.edit_document(self.document_snapshot(self.config.get("last-layout") or "layout"))
+
+    def edit_layout(self, layout: RunningLayout):
+        """Open the given layout (active or in the background) in the editor."""
+        document = self.snapshot_layout(layout)
+        document["name"] = layout.name
+        self.edit_document(document)
 
     def edit_document(self, document: dict):
         from .editor import LayoutEditor
@@ -821,7 +862,10 @@ class Window(Adw.ApplicationWindow):
         terminal = group.focused_terminal()
         # a title written in a layout document wins over the shell's own title
         fixed = getattr(page, "fixed_title", None)
-        title = fixed or (terminal.get_tab_title() if terminal else "") or "Terminal"
+        base = fixed or (terminal.get_tab_title() if terminal else "") or "Terminal"
+        # show which terminal is focused: "tab title | web" when it has an id
+        alias = getattr(terminal, "terminal_id", "") if terminal else ""
+        title = f"{base} | {alias}" if alias else base
         page.set_title(title)
         cwd = group.cwd()
         if cwd:
@@ -897,6 +941,92 @@ class Window(Adw.ApplicationWindow):
         if layout is not self.active_layout and not layout.attention:
             layout.attention = True
             self.layouts_page.refresh_rows()
+
+    # -- terminal identity (id / theme) ---------------------------------
+    def find_terminal(self, terminal_id: str):
+        """Locate (layout, page, terminal) by alias, across all layouts."""
+        for layout in self.layouts:
+            for page in layout.pages():
+                group = page.get_child()
+                if isinstance(group, PaneGroup):
+                    for terminal in group.terminals():
+                        if terminal.terminal_id == terminal_id:
+                            return layout, page, terminal
+        return None
+
+    def focus_terminal_id(self, terminal_id: str) -> bool:
+        """Show the layout/tab/pane holding the alias and grab focus (CLI)."""
+        found = self.find_terminal(terminal_id)
+        if found is None:
+            return False
+        layout, page, terminal = found
+        self.activate_layout(layout)
+        layout.tab_view.set_selected_page(page)
+        GLib.idle_add(lambda: (terminal.grab_focus(), False)[1])
+        return True
+
+    def type_terminal_id(self, terminal_id: str, text: str, press_enter: bool = False) -> bool:
+        """Focus the alias and feed it text (CLI --type/--send)."""
+        found = self.find_terminal(terminal_id)
+        if found is None:
+            return False
+        layout, page, terminal = found
+        self.activate_layout(layout)
+        layout.tab_view.set_selected_page(page)
+        GLib.idle_add(lambda: (terminal.grab_focus(), False)[1])
+        payload = text + ("\n" if press_enter else "")
+        if terminal._child_pid > 0:
+            terminal.feed_child(payload.encode("utf-8"))
+        else:
+            terminal.pending_text = payload
+            GLib.timeout_add(650, terminal._write_pending_text)
+        return True
+
+    def _edit_terminal_meta(self, terminal):
+        """Right-click quick edit: alias + theme for one terminal."""
+        from .themes import ORDER as THEME_ORDER, names as theme_names
+        dialog = Adw.AlertDialog(
+            heading=f"Terminal {terminal.terminal_id or '(no id)'}",
+            body="Give it an id so tools and agents can address it directly "
+                 "(e.g. web, t1), and pick a theme for this terminal only.")
+        id_row = Gtk.Entry()
+        id_row.set_text(terminal.terminal_id)
+        id_row.set_placeholder_text("e.g. web")
+        theme_labels = ["Inherit window theme"] + theme_names()
+        theme_values = [""] + list(THEME_ORDER)
+        current = theme_values.index(terminal.theme_override) \
+            if terminal.theme_override in theme_values else 0
+        theme_combo = Gtk.DropDown.new_from_strings(theme_labels)
+        theme_combo.set_selected(current)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.append(Gtk.Label(label="Terminal id", xalign=0))
+        box.append(id_row)
+        box.append(Gtk.Label(label="Theme", xalign=0))
+        box.append(theme_combo)
+        dialog.set_extra_child(box)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("save", "Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+
+        def respond(_dialog, response):
+            if response != "save":
+                return
+            new_id = id_row.get_text().strip()
+            if new_id and new_id != terminal.terminal_id:
+                existing = self.find_terminal(new_id)
+                if existing is not None and existing[2] is not terminal:
+                    self._show_layout_error(f"id {new_id!r} is already used in this window.")
+                    return
+            new_theme = theme_values[theme_combo.get_selected()]
+            terminal.set_meta(new_id, new_theme)
+            found = self._page_of(terminal)
+            if found is not None:
+                _layout, page = found
+                self._label_page(page, page.get_child())
+
+        dialog.connect("response", respond)
+        dialog.present(self)
 
     def _terminal_exited(self, terminal):
         # Never touch the widget tree from inside VTE's signal: the child-exited

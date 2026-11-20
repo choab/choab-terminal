@@ -101,6 +101,8 @@ class PaneGroup(Gtk.Box):
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.last_focused: Terminal | None = None
+        # set by the Window to relabel the tab as "<tab> | <terminal id>"
+        self.on_pane_focus = None
 
     # Adw.Bin-like helpers over a one-child box
     def get_child(self):
@@ -230,7 +232,13 @@ class PaneGroup(Gtk.Box):
 
     def _watch_focus(self, terminal: Terminal):
         focus = Gtk.EventControllerFocus()
-        focus.connect("enter", lambda *_a, t=terminal: setattr(self, "last_focused", t))
+
+        def _focused(*_a, t=terminal):
+            self.last_focused = t
+            if self.on_pane_focus:
+                self.on_pane_focus(t)
+
+        focus.connect("enter", _focused)
         terminal.add_controller(focus)
 
     # -- queries ---------------------------------------------------------

@@ -59,6 +59,40 @@ class TestNormalise(unittest.TestCase):
         self.assertEqual(out["tabs"][0]["layout"]["type"], "terminal")
 
 
+class TestTerminalIdTheme(unittest.TestCase):
+    def test_id_and_theme_validate(self):
+        doc = {"tabs": [{"layout": {"type": "terminal", "id": "web",
+                                    "theme": "dracula"}}]}
+        self.assertEqual(layouts.validate(doc), [])
+
+    def test_id_rejects_spaces(self):
+        doc = {"tabs": [{"layout": {"type": "terminal", "id": "my term"}}]}
+        self.assertTrue(any(".id" in p for p in layouts.validate(doc)))
+
+    def test_theme_rejects_unknown(self):
+        doc = {"tabs": [{"layout": {"type": "terminal", "theme": "nope"}}]}
+        self.assertTrue(any(".theme" in p for p in layouts.validate(doc)))
+
+    def test_duplicate_ids_rejected(self):
+        doc = {"tabs": [{"layout": {"type": "split",
+                                    "a": {"type": "terminal", "id": "web"},
+                                    "b": {"type": "terminal", "id": "web"}}}]}
+        self.assertTrue(any("duplicate" in p for p in layouts.validate(doc)))
+
+    def test_roundtrip_preserves_id_theme(self):
+        doc = layouts.normalise({"tabs": [{"layout": {"type": "terminal", "id": "web",
+                                                        "theme": "nord"}}]})
+        self.assertEqual(doc["tabs"][0]["layout"]["id"], "web")
+        self.assertEqual(doc["tabs"][0]["layout"]["theme"], "nord")
+        state = layouts.state_from_document(doc, "run")
+        self.assertEqual(state["tabs"][0].get("id"), "web")
+        self.assertEqual(state["tabs"][0].get("theme"), "nord")
+        rebuilt = layouts.document_from_state("x", [state["tabs"][0]])
+        term = rebuilt["tabs"][0]["layout"]
+        self.assertEqual(term["id"], "web")
+        self.assertEqual(term["theme"], "nord")
+
+
 class TestRoundTrip(unittest.TestCase):
     def test_document_state_roundtrip(self):
         doc = layouts.normalise({

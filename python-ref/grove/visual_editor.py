@@ -106,6 +106,31 @@ class PaneCard(Gtk.Frame):
         top.append(remove)
         box.append(top)
 
+        # terminal id / theme ------------------------------------------
+        meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        meta.append(Gtk.Label(label="ID", xalign=0))
+        id_entry = Gtk.Entry()
+        id_entry.set_text(node.get("id") or "")
+        id_entry.set_placeholder_text(f"e.g. t{number}")
+        id_entry.set_width_chars(8)
+        id_entry.set_max_width_chars(14)
+        id_entry.set_tooltip_text("Alias tools/agents can address: grove --terminal <id>")
+        id_entry.connect("changed", lambda entry: builder.set_field(
+            path, "id", entry.get_text().strip()))
+        meta.append(id_entry)
+        from .themes import ORDER as THEME_ORDER, names as theme_names
+        theme_labels = ["Inherit"] + theme_names()
+        theme_values = [""] + list(THEME_ORDER)
+        theme_combo = Gtk.DropDown.new_from_strings(theme_labels)
+        theme_combo.set_selected(theme_values.index(node.get("theme"))
+                                  if node.get("theme") in theme_values else 0)
+        theme_combo.set_tooltip_text("Theme for this terminal only")
+        theme_combo.connect("notify::selected",
+                            lambda drop, _p: builder.set_field(
+                                path, "theme", theme_values[drop.get_selected()]))
+        meta.append(theme_combo)
+        box.append(meta)
+
         # folder row ----------------------------------------------------
         folder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         folder.append(Gtk.Label(label="Folder", xalign=0))

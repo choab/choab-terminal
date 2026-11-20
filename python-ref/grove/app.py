@@ -27,6 +27,9 @@ usage: grove [options] [folder | layout.json]
   grove --layout FILE --edit
                            open the layout editor instead of applying it
   grove --workspace NAME   open a saved workspace as a running layout
+  grove --terminal ID      focus the terminal with this id (e.g. web, t1)
+  grove --type ID "text"   type text into that terminal (no Enter)
+  grove --send ID "text"   type text and press Enter (run it)
   grove --version          print the version
   grove --help             this text
 
@@ -144,6 +147,8 @@ class Grove(Adw.Application):
         self._pending_layout: str | None = None
         self._pending_mode: str | None = None
         self._pending_edit = False
+        self._pending_terminal: str | None = None
+        self._pending_type: tuple[str, str, bool] | None = None
         self._theme_provider = None
 
     def do_command_line(self, command_line):
@@ -159,6 +164,8 @@ class Grove(Adw.Application):
         self._pending_layout = None
         self._pending_mode = None
         self._pending_edit = False
+        self._pending_terminal = None
+        self._pending_type = None
         index = 0
         while index < len(args):
             arg = args[index]
@@ -188,6 +195,22 @@ class Grove(Adw.Application):
                           " (run, type, skip)", file=sys.stderr)
                 self._pending_mode = args[index + 1]
                 index += 2
+                continue
+            if arg in ("--terminal", "-t"):
+                if index + 1 >= len(args):
+                    print(f"grove: {arg} needs a terminal id", file=sys.stderr)
+                    index += 1
+                    continue
+                self._pending_terminal = args[index + 1]
+                index += 2
+                continue
+            if arg in ("--type", "--send"):
+                if index + 2 >= len(args):
+                    print(f"grove: {arg} needs an id and text", file=sys.stderr)
+                    index += 1
+                    continue
+                self._pending_type = (args[index + 1], args[index + 2], arg == "--send")
+                index += 3
                 continue
             if arg in ("--edit", "-e"):
                 self._pending_edit = True
@@ -240,6 +263,28 @@ class Grove(Adw.Application):
 
     # -- windows ---------------------------------------------------------
     def do_activate(self):
+        if self._pending_type:
+            terminal_id, text, press_enter = self._pending_type
+            self._pending_type = None
+            for window in self.get_windows():
+                if isinstance(window, Window) and window.type_terminal_id(
+                        terminal_id, text, press_enter):
+                    window.present()
+                    return
+            print(f"grove: no terminal with id {terminal_id!r}", file=sys.stderr)
+            window = self.get_active_window() or self.new_window()
+            window.present()
+            return
+        if self._pending_terminal:
+            terminal_id, self._pending_terminal = self._pending_terminal, None
+            for window in self.get_windows():
+                if isinstance(window, Window) and window.focus_terminal_id(terminal_id):
+                    window.present()
+                    return
+            print(f"grove: no terminal with id {terminal_id!r}", file=sys.stderr)
+            window = self.get_active_window() or self.new_window()
+            window.present()
+            return
         if self._pending_layout:
             path = os.path.expanduser(self._pending_layout)
             mode = self._pending_mode

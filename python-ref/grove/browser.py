@@ -307,11 +307,13 @@ class FileBrowser(Gtk.Box):
 class RunningLayoutRow(Gtk.ListBoxRow):
     """One running layout in the sidebar."""
 
-    def __init__(self, layout, on_activate, on_close):
+    def __init__(self, layout, on_activate, on_close, on_edit=None, on_save=None):
         super().__init__()
         self.layout_ref = layout
         self.on_activate = on_activate
         self.on_close = on_close
+        self.on_edit = on_edit
+        self.on_save = on_save
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box.set_margin_top(6)
@@ -352,7 +354,58 @@ class RunningLayoutRow(Gtk.ListBoxRow):
         close.connect("clicked", lambda *_a: on_close(layout))
         box.append(close)
 
+        # per-layout actions: three dots + right-click open the same menu, so
+        # Edit/Save do not need a trip through the main menu
+        self._menu_popover = self._build_menu_popover()
+        menu_button = Gtk.MenuButton(icon_name="view-more-symbolic")
+        menu_button.add_css_class("flat")
+        menu_button.add_css_class("grove-row-action")
+        menu_button.set_valign(Gtk.Align.CENTER)
+        menu_button.set_tooltip_text("Layout actions: edit, save, close")
+        menu_button.set_popover(self._menu_popover)
+        box.append(menu_button)
+        self._menu_button = menu_button
+
+        right = Gtk.GestureClick()
+        right.set_button(3)
+        right.connect("pressed", self._right_click)
+        box.add_controller(right)
+
         self.set_child(box)
+
+    def _build_menu_popover(self) -> Gtk.Popover:
+        popover = Gtk.Popover()
+        menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        menu.add_css_class("menu")
+        layout = self.layout_ref
+        items = [
+            ("Edit This Layout…", "document-edit-symbolic",
+             lambda: self.on_edit(layout) if self.on_edit else None),
+            ("Save Layout to File…", "document-save-symbolic",
+             lambda: self.on_save(layout) if self.on_save else None),
+            ("Close This Layout", "window-close-symbolic",
+             lambda: self.on_close(layout)),
+        ]
+        for label, icon_name, callback in items:
+            button = Gtk.Button()
+            button.add_css_class("flat")
+            content = Gtk.Box(spacing=10)
+            content.append(Gtk.Image(icon_name=icon_name))
+            content.append(Gtk.Label(label=label, xalign=0))
+            button.set_child(content)
+            button.connect("clicked",
+                           lambda *_a, p=popover, cb=callback: (p.popdown(), cb()))
+            menu.append(button)
+        popover.set_child(menu)
+        # no set_parent here: Gtk.MenuButton re-parents the popover itself
+        # when it is attached, and double-parenting warns at runtime
+        return popover
+
+    def _right_click(self, _gesture, _n, _x, _y):
+        # the popover is attached to the MenuButton; opening it directly anchors
+        # it to the dots (pointing coords are parent-relative, so a cursor rect
+        # from the row box would land in the wrong place)
+        self._menu_popover.popup()
 
     def refresh(self):
         self.title.set_text(self.layout_ref.name)
@@ -442,7 +495,9 @@ class RunningLayoutList(Gtk.Box):
                 return
             for layout in layouts:
                 self.listbox.append(RunningLayoutRow(
-                    layout, self.window.activate_layout, self.window.close_layout))
+                    layout, self.window.activate_layout, self.window.close_layout,
+                    on_edit=self.window.edit_layout,
+                    on_save=self.window.save_layout_as))
             active = self.window.active_layout
             if active is not None:
                 index = layouts.index(active)

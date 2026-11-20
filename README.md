@@ -65,6 +65,8 @@ design tokens (24 px tabs, 26 px header, hairline borders).
 ```
 choab-terminal/
 ├── README.md            this file
+├── docs/
+│   └── driving-grove-from-the-shell.md   remote control / keystroke automation
 ├── python-ref/          working prototype (GTK4 + libadwaita + VTE, Python)
 │   ├── grove/           the package
 │   │   ├── app.py window.py panes.py tabstrip.py browser.py
