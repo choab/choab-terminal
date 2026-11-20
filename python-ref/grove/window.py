@@ -7,10 +7,11 @@ from pathlib import Path
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
-from .browser import FileBrowser, WorkspaceList
+from .browser import FileBrowser, RunningLayoutList
 from .config import APP_NAME, VERSION, Config, start_directory
 from . import layouts
 from .panes import PaneGroup, build_tree
+from .running import RunningLayout
 from .prefs import Preferences
 from .tabstrip import TabStrip
 from .terminal import Terminal
@@ -25,6 +26,10 @@ ACCELS = {
     "pane-prev": ["<Control><Alt>Left"],
     "tab-next": ["<Control>Page_Down"],
     "tab-prev": ["<Control>Page_Up"],
+    "layout-next": ["<Control><Alt>Page_Down"],
+    "layout-prev": ["<Control><Alt>Page_Up"],
+    "layout-new": ["<Control><Shift>L"],
+    "layout-close": ["<Control><Shift>Q"],
     "copy": ["<Control><Shift>c"],
     "paste": ["<Control><Shift>v"],
     "zoom-in": ["<Control>plus", "<Control>equal"],
@@ -77,6 +82,7 @@ class Window(Adw.ApplicationWindow):
         self._closing = False
         self._setting_position = False
         self._sidebar_ready = False
+        self._removing_layout = False
         self.set_default_size(1150, 740)
         self.set_size_request(560, 360)
         self.add_css_class("grove-window")
@@ -88,25 +94,127 @@ class Window(Adw.ApplicationWindow):
         if restored:
             self.restore_session(restored)
         elif not start_empty:
-            self.open_tab(cwd=initial_cwd)
+            layout = self.add_layout("Layout")
+            self.open_tab(cwd=initial_cwd, into=layout)
         self.apply_settings()
+
+    # -- running layouts -------------------------------------------------
+    @property
+    def tab_view(self):
+        return self.active_layout.tab_view if self.active_layout is not None else None
+
+    @property
+    def tab_strip(self):
+        return self.active_layout.tab_strip if self.active_layout is not None else None
+
+    def _unique_layout_name(self, name: str) -> str:
+        taken = {layout.name for layout in self.layouts}
+        if name not in taken:
+            return name
+        index = 2
+        while f"{name} {index}" in taken:
+            index += 1
+        return f"{name} {index}"
+
+    def add_layout(self, name: str, path: str | None = None,
+                   document: dict | None = None) -> RunningLayout:
+        layout = RunningLayout(self, self._unique_layout_name(name or "layout"), path, document)
+        layout.stack_name = f"layout-{id(layout)}"
+        self.layouts.append(layout)
+        self.views.add_named(layout.tab_view, layout.stack_name)
+        self.titles.add_named(layout.tab_strip, layout.stack_name)
+        self.activate_layout(layout)
+        return layout
+
+    def activate_layout(self, layout: RunningLayout):
+        """Show this layout's terminals; every other layout keeps running."""
+        if layout not in self.layouts:
+            return
+        self.active_layout = layout
+        if layout.attention:
+            layout.attention = False
+            self.layouts_page.refresh_rows()
+        self.views.set_visible_child_name(layout.stack_name)
+        self.titles.set_visible_child_name(layout.stack_name)
+        self.set_title(f"{layout.name} — {APP_NAME}")
+        page = layout.tab_view.get_selected_page()
+        if page is not None:
+            self._label_page(page, page.get_child())
+        terminal = layout.focused_terminal()
+        if terminal is not None:
+            GLib.idle_add(lambda: (terminal.grab_focus(), False)[1])
+        self.layouts_page.refresh()
+
+    def remove_layout(self, layout: RunningLayout, close_terminals: bool = True):
+        if layout not in self.layouts or self._removing_layout:
+            return
+        self._removing_layout = True
+        try:
+            index = self.layouts.index(layout)
+            if close_terminals:
+                for terminal in layout.terminals():
+                    terminal.close_pty()
+            while layout.tab_view.get_n_pages():
+                layout.tab_view.close_page(layout.tab_view.get_nth_page(0))
+            self.layouts.remove(layout)
+            self.views.remove(layout.tab_view)
+            self.titles.remove(layout.tab_strip)
+            if self.active_layout is layout:
+                self.active_layout = None
+            if not self.layouts:
+                self.close()
+                return
+            if self.active_layout is None:
+                self.activate_layout(self.layouts[min(index, len(self.layouts) - 1)])
+            else:
+                self.layouts_page.refresh()
+        finally:
+            self._removing_layout = False
+
+    def close_layout(self, layout: RunningLayout):
+        self.remove_layout(layout)
+
+    def new_empty_layout(self) -> RunningLayout:
+        layout = self.add_layout("Layout")
+        self.open_tab(into=layout)
+        self.view_stack.set_visible_child_name("layouts")
+        return layout
+
+    def layout_pages_changed(self, layout: RunningLayout):
+        if getattr(self, "layouts_page", None) is None:
+            return
+        self.layouts_page.refresh_rows()
+
+    def cycle_layout(self, delta: int):
+        if len(self.layouts) < 2:
+            return
+        index = self.layouts.index(self.active_layout) if self.active_layout else 0
+        self.activate_layout(self.layouts[(index + delta) % len(self.layouts)])
 
     # -- ui --------------------------------------------------------------
     def _build_ui(self):
-        # content side: header bar with the tab bar, and the tabs themselves
-        self.tab_view = Adw.TabView()
-        self.tab_view.connect("notify::selected-page", self._selected_page_changed)
-        self.tab_view.connect("close-page", self._close_page)
-        self.tab_view.connect("page-detached", self._page_detached)
+        # one Adw.TabView + tab strip per running layout; the two stacks below
+        # decide which layout is on screen
+        self.layouts: list[RunningLayout] = []
+        self.active_layout: RunningLayout | None = None
 
-        self.tab_strip = TabStrip(self.tab_view, on_new_tab=lambda: self.open_tab())
+        self.views = Gtk.Stack()
+        self.views.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.views.set_transition_duration(90)
+        self.views.set_hexpand(True)
+        self.views.set_vexpand(True)
+
+        self.titles = Gtk.Stack()
+        self.titles.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.titles.set_transition_duration(90)
+        self.titles.set_hexpand(True)
 
         content_header = Adw.HeaderBar()
         # window buttons live at the end of the *content* header, and nowhere
         # else: a second set in the sidebar header reserves ~96px there
         content_header.set_show_start_title_buttons(False)
         content_header.set_show_end_title_buttons(True)
-        content_header.set_title_widget(self.tab_strip)
+        content_header.set_title_widget(self.titles)
 
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
         self.sidebar_toggle.set_tooltip_text("Show or hide the sidebar (F9)")
@@ -124,7 +232,7 @@ class Window(Adw.ApplicationWindow):
 
         content_view = Adw.ToolbarView()
         content_view.add_top_bar(content_header)
-        content_view.set_content(self.tab_view)
+        content_view.set_content(self.views)
 
         # sidebar: folder browser + workspaces, with its own switcher
         self.view_stack = Adw.ViewStack()
@@ -134,16 +242,11 @@ class Window(Adw.ApplicationWindow):
             on_new_window=lambda path: self.app.new_window(cwd=path),
             start_dir=start_directory(self.config),
         )
-        self.workspaces_page = WorkspaceList(
-            self.config,
-            on_open=self.open_workspace,
-            on_delete=self._delete_workspace,
-            on_save_current=self.action_save_workspace,
-        )
+        self.layouts_page = RunningLayoutList(self)
         self.view_stack.add_titled_with_icon(self.files_page, "files", "Files",
                                              "folder-symbolic")
-        self.view_stack.add_titled_with_icon(self.workspaces_page, "workspaces",
-                                             "Workspaces", "view-grid-symbolic")
+        self.view_stack.add_titled_with_icon(self.layouts_page, "layouts",
+                                             "Layouts", "view-grid-symbolic")
         self.view_stack.set_visible_child_name(str(self.config.get("sidebar-page") or "files"))
         self.view_stack.connect("notify::visible-child-name",
                                 lambda s, _p: self.config.set("sidebar-page", s.get_visible_child_name()))
@@ -151,15 +254,17 @@ class Window(Adw.ApplicationWindow):
         # two icon-only toggles instead of Adw.ViewSwitcher: the switcher's
         # labels need ~200px and the sidebar is much narrower than that
         page = str(self.config.get("sidebar-page") or "files")
-        if page not in ("files", "workspaces"):
+        if page == "workspaces":
+            page = "layouts"
+        if page not in ("files", "layouts"):
             page = "files"
         self.view_stack.set_visible_child_name(page)
 
         self.page_toggle = Adw.ToggleGroup()
         self.page_toggle.add(Adw.Toggle(name="files", icon_name="folder-symbolic",
                                         tooltip="Files"))
-        self.page_toggle.add(Adw.Toggle(name="workspaces", icon_name="view-grid-symbolic",
-                                        tooltip="Workspaces"))
+        self.page_toggle.add(Adw.Toggle(name="layouts", icon_name="view-grid-symbolic",
+                                        tooltip="Running layouts"))
 
         sidebar_header = Adw.HeaderBar()
         # the window buttons belong to the content header only; without this the
@@ -340,8 +445,10 @@ class Window(Adw.ApplicationWindow):
         menu.append_section(None, section)
         section = Gio.Menu()
         section.append("Open Layout File…", "win.layout-open")
+        section.append("New Layout", "win.layout-new")
         section.append("Save Layout to File…", "win.layout-save")
         section.append("Edit This Layout…", "win.layout-edit")
+        section.append("Close This Layout", "win.layout-close")
         menu.append_section(None, section)
         section = Gio.Menu()
         section.append("Copy", "win.copy")
@@ -366,6 +473,10 @@ class Window(Adw.ApplicationWindow):
         widths.append("Sidebar: 2/3 of the window", "win.sidebar-two-thirds")
         widths.append("Sidebar: narrow (173 px)", "win.sidebar-narrow")
         menu.append_section(None, widths)
+        layouts_menu = Gio.Menu()
+        layouts_menu.append("Show Running Layouts", "win.layouts-page")
+        layouts_menu.append("New Layout", "win.layout-new")
+        menu.append_section(None, layouts_menu)
         button = Gtk.MenuButton(icon_name="view-more-symbolic")
         button.set_tooltip_text("Sidebar actions")
         button.set_menu_model(menu)
@@ -393,6 +504,12 @@ class Window(Adw.ApplicationWindow):
             "layout-open": lambda *_: self.open_layout_action(),
             "layout-save": lambda *_: self.save_layout_as(),
             "layout-edit": lambda *_: self.edit_current_layout(),
+            "layout-new": lambda *_: self.new_empty_layout(),
+            "layout-close": lambda *_: (self.close_layout(self.active_layout)
+                                        if self.active_layout else None),
+            "layout-next": lambda *_: self.cycle_layout(1),
+            "layout-prev": lambda *_: self.cycle_layout(-1),
+            "layouts-page": lambda *_: self.view_stack.set_visible_child_name("layouts"),
             "preferences": lambda *_: Preferences(self.config, self.app.apply_settings).present(self),
             "shortcuts": lambda *_: self.show_shortcuts(),
             "about": lambda *_: self.show_about(),
@@ -448,31 +565,36 @@ class Window(Adw.ApplicationWindow):
                 return cwd
         return start_directory(self.config)
 
-    def open_tab(self, cwd: str | None = None, command: str = "", select: bool = True):
+    def open_tab(self, cwd: str | None = None, command: str = "", select: bool = True,
+                 into: RunningLayout | None = None):
+        layout = into or self.active_layout or self.add_layout("Layout")
         group = PaneGroup()
         terminal = self.new_pane_terminal(cwd, command)
         group.attach_first(terminal)
-        page = self.tab_view.append(group)
+        page = layout.tab_view.append(group)
         self._label_page(page, group)
         if select:
-            self.tab_view.set_selected_page(page)
+            layout.tab_view.set_selected_page(page)
         terminal.spawn()
+        self.layouts_page.refresh_rows()
         return page
 
-    def open_layout(self, tree: dict, select: bool = True, title: str | None = None):
+    def open_layout(self, tree: dict, select: bool = True, title: str | None = None,
+                    into: RunningLayout | None = None):
+        layout = into or self.active_layout or self.add_layout("Layout")
         group = PaneGroup()
         widget = build_tree(tree, self._make_terminal)
         if widget is None:
             widget = self._make_terminal({"cwd": None, "command": ""})
         group.set_child(widget)
         group.adopt()
-        page = self.tab_view.append(group)
+        page = layout.tab_view.append(group)
         self._label_page(page, group)
         if title:
             page.fixed_title = title
             page.set_title(title)
         if select:
-            self.tab_view.set_selected_page(page)
+            layout.tab_view.set_selected_page(page)
         for terminal in group.terminals():
             terminal.spawn()
         return page
@@ -484,32 +606,29 @@ class Window(Adw.ApplicationWindow):
             name, state.get("tabs") or [], commands=commands,
             size=self.get_default_size(), sidebar=self._sidebar_width())
 
-    def load_document(self, document: dict, mode: str | None = None) -> int:
-        """Replace this window's tabs with the layout; returns the tab count."""
-        state = layouts.state_from_document(document, mode)
-        size = state.get("size") or [1150, 740]
-        if document.get("window") is not None:
+    def load_document(self, document: dict, mode: str | None = None,
+                      name: str | None = None, path: str | None = None) -> RunningLayout:
+        """Add the layout as a *new running layout* and show it. The layouts that
+        are already open keep their terminals running in the background."""
+        doc = layouts.normalise(document)
+        state = layouts.state_from_document(doc, mode)
+        if doc.get("window") is not None:
+            size = state.get("size") or [1150, 740]
             self.set_default_size(int(size[0]), int(size[1]))
         sidebar = state.get("sidebar")
         if sidebar:
             self.set_sidebar_width(int(sidebar))
 
-        while self.tab_view.get_n_pages():
-            page = self.tab_view.get_nth_page(0)
-            group = page.get_child()
-            self.tab_view.close_page(page)
-            if isinstance(group, PaneGroup):
-                for terminal in group.terminals():
-                    pty = terminal.get_pty()
-                    if pty is not None:
-                        pty.close()
-
-        titles = [tab.get("title") for tab in layouts.normalise(document)["tabs"]]
+        layout = self.add_layout(name or doc.get("name") or "layout",
+                                 path=path, document=doc)
+        titles = [tab.get("title") for tab in doc["tabs"]]
         for index, tree in enumerate(state["tabs"]):
             self.open_layout(tree, select=index == 0,
-                             title=titles[index] if index < len(titles) else None)
-        self.set_title(f"{layouts.normalise(document).get('name') or 'layout'} — {APP_NAME}")
-        return len(state["tabs"])
+                             title=titles[index] if index < len(titles) else None,
+                             into=layout)
+        self.view_stack.set_visible_child_name("layouts")
+        self.layouts_page.refresh()
+        return layout
 
     def open_layout_action(self):
         dialog = Gtk.FileDialog(title="Open layout")
@@ -528,15 +647,18 @@ class Window(Adw.ApplicationWindow):
         except layouts.LayoutError as exc:
             self._show_layout_error(str(exc))
             return
+        self._pending_layout_path = file.get_path()
         self._ask_layout_mode(document)
 
     def _ask_layout_mode(self, document: dict):
         name = document.get("name") or "layout"
         dialog = Adw.AlertDialog(
             heading=f"Load “{name}”?",
-            body="Run the written commands, type them at the prompt without running "
-                 "them, ignore them, or edit the layout first.")
+            body="The layout is added to the sidebar and keeps running next to the "
+                 "layouts already open. Run the written commands, type them at the "
+                 "prompt without running them, ignore them, or edit the layout first.")
         dialog.add_response("cancel", "Cancel")
+        dialog.add_response("window", "Open in New Window")
         dialog.add_response("edit", "Edit First")
         dialog.add_response("skip", "Ignore Commands")
         dialog.add_response("type", "Type Only")
@@ -548,39 +670,22 @@ class Window(Adw.ApplicationWindow):
         def respond(_dialog, response):
             if response == "edit":
                 self.edit_document(document)
-            elif response in ("run", "type", "skip"):
-                self._apply_document(document, response)
-
-        dialog.connect("response", respond)
-        dialog.present(self)
-
-    def _apply_document(self, document: dict, mode: str):
-        if self.tab_view.get_n_pages() > 0:
-            self._confirm_replace(document, mode)
-        else:
-            self.load_document(document, mode)
-
-    def _confirm_replace(self, document: dict, mode: str):
-        dialog = Adw.AlertDialog(
-            heading="Replace this window's tabs?",
-            body=f"This window has {self.tab_view.get_n_pages()} tab(s) open. The layout "
-                 "can replace them, or open in a new window.")
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("new", "New Window")
-        dialog.add_response("replace", "Replace")
-        dialog.set_response_appearance("replace", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_default_response("new")
-        dialog.set_close_response("cancel")
-
-        def respond(_dialog, response):
-            if response == "replace":
-                self.load_document(document, mode)
-            elif response == "new":
+            elif response == "window":
                 window = self.app.new_window(empty=True)
-                window.load_document(document, mode)
+                window.load_document(document, document.get("commands"),
+                                     path=getattr(self, "_pending_layout_path", None))
+            elif response in ("run", "type", "skip"):
+                self.load_document(document, response,
+                                   path=getattr(self, "_pending_layout_path", None))
 
         dialog.connect("response", respond)
         dialog.present(self)
+
+    def _apply_document(self, document: dict, mode: str, path: str | None = None):
+        self.load_document(document, mode, path=path)
+
+    def open_layouts_here(self, document: dict, mode: str, path: str | None = None):
+        self.load_document(document, mode, path=path)
 
     def save_layout_as(self):
         dialog = Gtk.FileDialog(title="Save layout as")
@@ -688,8 +793,9 @@ class Window(Adw.ApplicationWindow):
             callback(terminal)
 
     def _terminal_title_changed(self, terminal, _title):
-        page = self._page_of(terminal)
-        if page is not None:
+        found = self._page_of(terminal)
+        if found is not None:
+            _layout, page = found
             self._label_page(page, page.get_child())
 
     def _terminal_exited(self, terminal):
@@ -701,32 +807,33 @@ class Window(Adw.ApplicationWindow):
         GLib.idle_add(self._close_exited_terminal, terminal)
 
     def _close_exited_terminal(self, terminal):
-        page = self._page_of(terminal)
-        if page is None or self._closing:
+        found = self._page_of(terminal)
+        if found is None or self._closing:
             return GLib.SOURCE_REMOVE
+        layout, page = found
         group = page.get_child()
         if isinstance(group, PaneGroup):
             empty = group.close_terminal(terminal)
             if empty:
-                self.tab_view.close_page(page)
-        if self.tab_view.get_n_pages() == 0:
-            # the last shell exited: the window has nothing left to show
-            self.close()
+                layout.tab_view.close_page(page)
+        self.layouts_page.refresh_rows()
         return GLib.SOURCE_REMOVE
 
     def _page_of(self, terminal):
-        n = self.tab_view.get_n_pages()
-        for index in range(n):
-            page = self.tab_view.get_nth_page(index)
-            group = page.get_child()
-            if isinstance(group, PaneGroup) and terminal in group.terminals():
-                return page
+        """Find (layout, page) for a terminal — it may live in a hidden layout."""
+        for layout in self.layouts:
+            for page in layout.pages():
+                group = page.get_child()
+                if isinstance(group, PaneGroup) and terminal in group.terminals():
+                    return layout, page
         return None
 
     def _selected_page_changed(self, tab_view, _param):
         page = tab_view.get_selected_page()
         if page is not None:
             self._label_page(page, page.get_child())
+        if self.active_layout is not None and tab_view is self.active_layout.tab_view:
+            self.layouts_page.refresh_rows()
 
     def _close_page(self, _tab_view, page):
         group: PaneGroup = page.get_child()
@@ -752,18 +859,36 @@ class Window(Adw.ApplicationWindow):
                        self._force_close(page) if response == "close" else None)
         dialog.present(self)
 
+    def _layout_of_page(self, page):
+        for layout in self.layouts:
+            if page in layout.pages():
+                return layout
+        return None
+
     def _force_close(self, page):
         group: PaneGroup = page.get_child()
         if isinstance(group, PaneGroup):
             for terminal in group.terminals():
                 terminal.close_pty()
-        self.tab_view.close_page(page)
+        layout = self._layout_of_page(page)
+        if layout is not None:
+            layout.tab_view.close_page(page)
 
-    def _page_detached(self, _tab_view, page, _position):
+    def _page_detached(self, tab_view, page, _position):
         group = page.get_child()
         if isinstance(group, PaneGroup):
             for terminal in group.terminals():
                 terminal.close_pty()
+        GLib.idle_add(self._drop_empty_layout, tab_view)
+
+    def _drop_empty_layout(self, tab_view):
+        if self._removing_layout:
+            return GLib.SOURCE_REMOVE
+        for layout in list(self.layouts):
+            if layout.tab_view is tab_view and layout.tab_view.get_n_pages() == 0:
+                self.remove_layout(layout, close_terminals=False)
+                break
+        return GLib.SOURCE_REMOVE
 
     # -- zoom ------------------------------------------------------------
     def zoom(self, delta):
@@ -777,15 +902,31 @@ class Window(Adw.ApplicationWindow):
 
     # -- workspaces ------------------------------------------------------
     def serialize(self) -> dict:
-        tabs = []
-        for index in range(self.tab_view.get_n_pages()):
-            group = self.tab_view.get_nth_page(index).get_child()
-            if isinstance(group, PaneGroup):
-                tree = group.serialize()
-                if tree:
-                    tabs.append(tree)
         width, height = self.get_default_size()
-        return {"tabs": tabs, "size": [width, height]}
+        entries = []
+        active = 0
+        for layout in self.layouts:
+            tabs = []
+            titles = []
+            for page in layout.pages():
+                group = page.get_child()
+                if isinstance(group, PaneGroup):
+                    tree = group.serialize()
+                    if tree:
+                        tabs.append(tree)
+                        titles.append(getattr(page, "fixed_title", None))
+            document = layouts.document_from_state(
+                layout.name, tabs, commands="ask",
+                size=(width, height), sidebar=self._sidebar_width())
+            for index, title in enumerate(titles):
+                if title and index < len(document["tabs"]):
+                    document["tabs"][index]["title"] = title
+            entries.append({"name": layout.name, "path": layout.path,
+                            "document": document})
+            if layout is self.active_layout:
+                active = len(entries) - 1
+        return {"layouts": entries, "active": active,
+                "size": [width, height], "sidebar": self._sidebar_width()}
 
     def restore_session(self, state: dict):
         size = state.get("size") or [1150, 740]
@@ -793,13 +934,32 @@ class Window(Adw.ApplicationWindow):
             self.set_default_size(int(size[0]), int(size[1]))
         except (TypeError, ValueError, IndexError):
             pass
-        tabs = state.get("tabs") or []
-        for tree in tabs:
-            self.open_layout(tree, select=False)
-        if self.tab_view.get_n_pages():
-            self.tab_view.set_selected_page(self.tab_view.get_nth_page(0))
+        if state.get("sidebar"):
+            self.set_sidebar_width(int(state["sidebar"]))
+
+        entries = state.get("layouts")
+        if entries:
+            for entry in entries:
+                document = entry.get("document") or {}
+                if not layouts.has_commands(document):
+                    self.load_document(document, "skip", name=entry.get("name"),
+                                       path=entry.get("path"))
+                else:
+                    self.load_document(document, None, name=entry.get("name"),
+                                       path=entry.get("path"))
+            active = int(state.get("active") or 0)
+            if 0 <= active < len(self.layouts):
+                self.activate_layout(self.layouts[active])
+            return
+
+        # older sessions were a flat list of tabs
+        layout = self.add_layout("Session")
+        for tree in state.get("tabs") or []:
+            self.open_layout(tree, select=False, into=layout)
+        if layout.tab_view.get_n_pages():
+            layout.tab_view.set_selected_page(layout.tab_view.get_nth_page(0))
         else:
-            self.open_tab()
+            self.open_tab(into=layout)
 
     def action_save_workspace(self):
         state = self.serialize()
@@ -820,11 +980,13 @@ class Window(Adw.ApplicationWindow):
         tabs = entry.get("tabs") or ([entry["tree"]] if entry.get("tree") else [])
         if not tabs:
             return
-        window = self.app.new_window() if in_new_window else self
-        for tree in tabs:
-            window.open_layout(tree)
-        if window.tab_view.get_n_pages() == 0:
-            window.open_tab()
+        document = {
+            "format": "grove-layout", "version": 1, "name": name, "commands": "run",
+            "tabs": [{"title": f"tab {index + 1}", "layout": tree}
+                     for index, tree in enumerate(tabs)],
+        }
+        window = self.app.new_window(empty=True) if in_new_window else self
+        window.load_document(document, "run", name=name)
 
     def _delete_workspace(self, name):
         self.config.delete_workspace(name)
@@ -861,11 +1023,9 @@ class Window(Adw.ApplicationWindow):
             self._apply_sidebar_width()
         if changed in ("show-hidden", ""):
             self.files_page.load(self.files_page.current_folder())
-        for index in range(self.tab_view.get_n_pages()):
-            group = self.tab_view.get_nth_page(index).get_child()
-            if isinstance(group, PaneGroup):
-                for terminal in group.terminals():
-                    terminal.apply_config()
+        for layout in self.layouts:
+            for terminal in layout.terminals():
+                terminal.apply_config()
 
     # -- dialogs ---------------------------------------------------------
     def show_shortcuts(self):

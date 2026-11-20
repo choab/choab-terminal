@@ -198,12 +198,16 @@ class Grove(Adw.Application):
             return
         if self._pending_workspace:
             name, self._pending_workspace = self._pending_workspace, None
-            window = self.new_window(empty=True)
+            window = self.get_active_window() or self.new_window(empty=True)
             window.open_workspace(name)
             return
         if self._pending_cwd:
             cwd, self._pending_cwd = self._pending_cwd, None
-            self.new_window(cwd=cwd).present()
+            window = self.get_active_window()
+            if window is not None:
+                window.open_tab(cwd=cwd)
+            else:
+                self.new_window(cwd=cwd).present()
             return
         if not self._activated:
             self._activated = True
@@ -217,7 +221,9 @@ class Grove(Adw.Application):
     def _load_layout_path(self, path: str, mode: str | None, edit: bool):
         from . import layouts
 
-        window = self.new_window(empty=True)
+        # a layout loads into the window you are looking at: it appears in the
+        # sidebar next to the layouts already running there
+        window = self.get_active_window() or self.new_window(empty=True)
         try:
             document = layouts.read_file(path)
         except layouts.LayoutError as exc:

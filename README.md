@@ -19,6 +19,10 @@ The prototype proves the UX and the data model:
   terminal background, close button on hover, middle-click closes, scrolls).
 - Panes: a binary tree of `Gtk.Paned`s — split right/down, nested splits,
   close a pane, focus follows the pane tree, ratios remembered.
+- **Running layouts**: every loaded layout file stays in the sidebar as a live
+  entry. Clicking one shows its terminals and hides the others *without stopping
+  them* — a Java build, a Vue dev server and your agent CLIs can all keep running
+  side by side, and the whole set is restored with the session.
 - Workspaces = tabs + panes + folders + optional command per pane, saved as JSON
   and reopenable (`grove --workspace dev-web`), plus full session restore.
 - **Layout files**: a stand-alone JSON document (tabs, pane tree, folder, written

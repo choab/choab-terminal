@@ -32,9 +32,11 @@ grove --workspace dev    # open a saved workspace
   right-click → *New Terminal Here*) to start a shell in that folder.
   Breadcrumbs, parent folder, home and "show hidden" are in the path bar and
   the ⋮ menu.
-- **Workspaces page** — saved layouts. `›` opens one (all tabs and panes at
-  once), `⋮` → *Open in New Window* / *Delete*. *Save Current Layout* stores
-  what you have on screen, commands included.
+- **Layouts page** — every **running layout** in this window: name, tab and
+  terminal counts, a `×` to close it. Clicking one shows its terminals in the
+  viewport and **hides the others without stopping them** — their shells keep
+  running in the background, exactly like tabs in a browser window. `＋` creates
+  an empty layout, *Open Layout…* loads a layout file into the list.
 
 ## Tabs
 
@@ -66,6 +68,20 @@ when its shell exits* turns it off if you want to keep reading a dead pane.
 `Ctrl+Shift+D` splits right, `Ctrl+Shift+E` splits below, `Ctrl+Shift+W` closes
 the focused pane (and the tab when it was the last one). Panes nest — split a
 pane that is already part of a split. `Ctrl+Alt+Right/Left` moves between panes.
+
+## Running layouts (the sidebar list)
+
+A window can hold several layouts at once. Load `agents.json`, `java-api.json`,
+`vue-ui.json` and the *Layouts* page lists them; clicking `vue-ui` shows its tabs
+and terminals while the Java build and the agent CLIs keep running out of sight
+(their processes are untouched — only the widget is hidden). A red dot marks a
+layout whose shell rang the bell while you were elsewhere.
+
+Loading a file always *adds* a running layout (`Open Layout File…` → Run / Type /
+Ignore / Edit, or "Open in New Window"); closing a layout (row `×`,
+`Ctrl+Shift+Q`) ends its shells. The whole set — names, file paths, tabs, panes,
+folders and commands — is saved with the session, so a restart brings every
+running layout back on the same list.
 
 ## Workspaces = terminals + folders + commands
 
@@ -189,6 +205,8 @@ equivalent. `config.json` is saved atomically; a corrupt file is set aside as
 | Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Next / previous pane | `Ctrl+Alt+Right` / `Ctrl+Alt+Left` |
 | Next / previous tab | `Ctrl+Page Down` / `Ctrl+Page Up` |
+| Next / previous running layout | `Ctrl+Alt+Page Down` / `Ctrl+Alt+Page Up` |
+| New layout / close layout | `Ctrl+Shift+L` / `Ctrl+Shift+Q` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Zoom in / out / reset | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | Sidebar | `F9`, focus browser `Ctrl+Shift+F`, up `Alt+Up`, home `Alt+Home` |

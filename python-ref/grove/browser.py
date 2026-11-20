@@ -298,20 +298,26 @@ class FileBrowser(Gtk.Box):
         popover.popup()
 
 
-class WorkspaceRow(Gtk.ListBoxRow):
-    """One saved workspace: open it, or open a fresh copy in a new window."""
+class RunningLayoutRow(Gtk.ListBoxRow):
+    """One running layout in the sidebar."""
 
-    def __init__(self, config: Config, name: str, on_open, on_delete):
+    def __init__(self, layout, on_activate, on_close):
         super().__init__()
-        self.name = name
-        self.on_open = on_open
-        entry = config.workspaces.get(name) or {}
+        self.layout_ref = layout
+        self.on_activate = on_activate
+        self.on_close = on_close
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        box.set_margin_top(8)
-        box.set_margin_bottom(8)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
         box.set_margin_start(8)
         box.set_margin_end(4)
+
+        self.dot = Gtk.Image(icon_name="media-record-symbolic")
+        self.dot.add_css_class("grove-layout-dot")
+        self.dot.set_valign(Gtk.Align.CENTER)
+        self.dot.set_visible(bool(layout.attention))
+        box.append(self.dot)
 
         icon = Gtk.Image(icon_name="utilities-terminal-symbolic")
         icon.set_valign(Gtk.Align.CENTER)
@@ -319,59 +325,42 @@ class WorkspaceRow(Gtk.ListBoxRow):
 
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         text.set_hexpand(True)
-        title = Gtk.Label(label=name, xalign=0)
-        title.add_css_class("heading")
-        title.set_ellipsize(3)
-        title.set_max_width_chars(16)
-        subtitle = Gtk.Label(label=workspace_summary(entry), xalign=0)
-        subtitle.add_css_class("dim-label")
-        subtitle.add_css_class("caption")
-        subtitle.set_ellipsize(3)
-        subtitle.set_max_width_chars(18)
-        text.append(title)
-        text.append(subtitle)
+        self.title = Gtk.Label(label=layout.name, xalign=0)
+        self.title.add_css_class("heading")
+        self.title.set_ellipsize(Pango.EllipsizeMode.END)
+        self.title.set_max_width_chars(16)
+        self.subtitle = Gtk.Label(label=layout.subtitle(), xalign=0)
+        self.subtitle.add_css_class("dim-label")
+        self.subtitle.add_css_class("caption")
+        self.subtitle.set_ellipsize(Pango.EllipsizeMode.END)
+        self.subtitle.set_max_width_chars(18)
+        text.append(self.title)
+        text.append(self.subtitle)
         box.append(text)
 
-        open_button = Gtk.Button(icon_name="go-next-symbolic")
-        open_button.add_css_class("flat")
-        open_button.set_tooltip_text("Open this workspace")
-        open_button.set_valign(Gtk.Align.CENTER)
-        open_button.connect("clicked", lambda *_a: on_open(name))
-        box.append(open_button)
-
-        menu = Gtk.MenuButton(icon_name="view-more-symbolic")
-        menu.add_css_class("flat")
-        menu.set_valign(Gtk.Align.CENTER)
-        popover = Gtk.Popover()
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        inner.add_css_class("menu")
-        for label, icon_name, callback in (
-            ("Open in New Window", "window-new-symbolic",
-             lambda: on_open(name, True)),
-            ("Delete Workspace", "user-trash-symbolic", lambda: on_delete(name)),
-        ):
-            button = Gtk.Button()
-            button.add_css_class("flat")
-            content = Gtk.Box(spacing=10)
-            content.append(Gtk.Image(icon_name=icon_name))
-            content.append(Gtk.Label(label=label, xalign=0))
-            button.set_child(content)
-            button.connect("clicked", lambda *_a, p=popover, cb=callback:
-                           (p.popdown(), cb()))
-            inner.append(button)
-        popover.set_child(inner)
-        menu.set_popover(popover)
-        box.append(menu)
+        close = Gtk.Button(icon_name="window-close-symbolic")
+        close.add_css_class("flat")
+        close.add_css_class("grove-row-action")
+        close.set_valign(Gtk.Align.CENTER)
+        close.set_tooltip_text("Close this layout and its terminals")
+        close.connect("clicked", lambda *_a: on_close(layout))
+        box.append(close)
 
         self.set_child(box)
 
+    def refresh(self):
+        self.title.set_text(self.layout_ref.name)
+        self.subtitle.set_text(self.layout_ref.subtitle())
+        self.dot.set_visible(bool(self.layout_ref.attention))
 
-class WorkspaceList(Gtk.Box):
-    def __init__(self, config: Config, on_open, on_delete, on_save_current):
+
+class RunningLayoutList(Gtk.Box):
+    """Every loaded layout; clicking one shows its terminals, the others keep
+    running in the background."""
+
+    def __init__(self, window):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.config = config
-        self.on_open = on_open
-        self.on_delete = on_delete
+        self.window = window
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -379,12 +368,13 @@ class WorkspaceList(Gtk.Box):
 
         self.listbox = Gtk.ListBox()
         self.listbox.add_css_class("boxed-list")
-        self.listbox.add_css_class("grove-workspaces")
-        self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.listbox.add_css_class("grove-layouts")
+        self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.listbox.set_margin_top(6)
         self.listbox.set_margin_bottom(6)
         self.listbox.set_margin_start(6)
         self.listbox.set_margin_end(6)
+        self.listbox.connect("row-selected", self._row_selected)
 
         holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         holder.append(self.listbox)
@@ -396,31 +386,69 @@ class WorkspaceList(Gtk.Box):
         footer.set_margin_bottom(10)
         footer.set_margin_start(6)
         footer.set_margin_end(6)
-        save = Gtk.Button()
-        save.add_css_class("pill")
-        save.set_tooltip_text("Save the tabs and panes you have now as a workspace")
-        save_label = Gtk.Label(label="Save Layout")
-        save_label.set_ellipsize(3)
-        save.set_child(save_label)
-        save.set_hexpand(True)
-        save.connect("clicked", lambda *_a: on_save_current())
-        footer.append(save)
+
+        new_button = Gtk.Button(icon_name="list-add-symbolic")
+        new_button.set_tooltip_text("New empty layout")
+        new_button.add_css_class("flat")
+        new_button.connect("clicked", lambda *_a: window.new_empty_layout())
+        footer.append(new_button)
+
+        open_button = Gtk.Button()
+        open_button.add_css_class("pill")
+        open_button.set_hexpand(True)
+        open_button.set_tooltip_text("Load a layout file and keep it in this list")
+        label = Gtk.Label(label="Open Layout…")
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        open_button.set_child(label)
+        open_button.connect("clicked", lambda *_a: window.open_layout_action())
+        footer.append(open_button)
         self.append(footer)
 
         self.refresh()
 
-    def refresh(self):
-        while (child := self.listbox.get_first_child()) is not None:
-            self.listbox.remove(child)
-        names = sorted(self.config.workspaces)
-        if not names:
-            empty = Gtk.Label(label="No saved workspaces yet.\nSet up tabs and panes, "
-                                   "then press “Save Current Layout”.")
-            empty.add_css_class("dim-label")
-            empty.set_margin_top(24)
-            empty.set_margin_bottom(24)
-            empty.set_justify(Gtk.Justification.CENTER)
-            self.listbox.append(empty)
+    # -- syncing ---------------------------------------------------------
+    def _row_selected(self, _list, row):
+        if row is None or getattr(self, "_updating", False):
             return
-        for name in names:
-            self.listbox.append(WorkspaceRow(self.config, name, self.on_open, self.on_delete))
+        layout = getattr(row, "layout_ref", None)
+        if layout is None:      # the "no layout" placeholder is not a layout
+            return
+        self.window.activate_layout(layout)
+
+    def refresh(self):
+        self._updating = True
+        try:
+            while (child := self.listbox.get_first_child()) is not None:
+                self.listbox.remove(child)
+            layouts = self.window.layouts
+            if not layouts:
+                empty = Gtk.Label(label="No running layout.\nLoad a layout file "
+                                       "or press ＋.")
+                empty.add_css_class("dim-label")
+                empty.set_margin_top(24)
+                empty.set_margin_bottom(24)
+                empty.set_justify(Gtk.Justification.CENTER)
+                placeholder = Gtk.ListBoxRow()
+                placeholder.set_selectable(False)
+                placeholder.set_activatable(False)
+                placeholder.set_child(empty)
+                self.listbox.append(placeholder)
+                return
+            for layout in layouts:
+                self.listbox.append(RunningLayoutRow(
+                    layout, self.window.activate_layout, self.window.close_layout))
+            active = self.window.active_layout
+            if active is not None:
+                index = layouts.index(active)
+                row = self.listbox.get_row_at_index(index)
+                if row is not None:
+                    self.listbox.select_row(row)
+        finally:
+            self._updating = False
+
+    def refresh_rows(self):
+        row = self.listbox.get_first_child()
+        while row is not None:
+            if hasattr(row, "refresh"):
+                row.refresh()
+            row = row.get_next_sibling()
