@@ -15,6 +15,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from . import layouts
 
 MODES = [
+    ("Ask when the layout is opened", "ask"),
     ("Run commands now", "run"),
     ("Type commands, don't run", "type"),
     ("Ignore commands", "skip"),

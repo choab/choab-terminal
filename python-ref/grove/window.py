@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 from pathlib import Path
 
@@ -73,6 +74,29 @@ SHORTCUTS = [
 ]
 
 
+def _terminal_nodes(tree) -> list:
+    if not isinstance(tree, dict):
+        return []
+    if tree.get("type") == "split":
+        return _terminal_nodes(tree.get("a")) + _terminal_nodes(tree.get("b"))
+    return [tree]
+
+
+def _mark_pending(tabs: list):
+    """Keep the commands in the tree but tell the terminals not to run them."""
+    for tab in tabs:
+        stack = [tab.get("layout", tab)]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "split":
+                stack.append(node.get("a"))
+                stack.append(node.get("b"))
+            elif node.get("command"):
+                node["mode"] = "skip"
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, restored: dict | None = None, initial_cwd: str | None = None,
                  start_empty: bool = False):
@@ -83,6 +107,7 @@ class Window(Adw.ApplicationWindow):
         self._setting_position = False
         self._sidebar_ready = False
         self._removing_layout = False
+        self._command_dialog = None
         self.set_default_size(1150, 740)
         self.set_size_request(560, 360)
         self.add_css_class("grove-window")
@@ -126,7 +151,7 @@ class Window(Adw.ApplicationWindow):
         self.activate_layout(layout)
         return layout
 
-    def activate_layout(self, layout: RunningLayout):
+    def activate_layout(self, layout: RunningLayout, ask: bool = True):
         """Show this layout's terminals; every other layout keeps running."""
         if layout not in self.layouts:
             return
@@ -144,6 +169,8 @@ class Window(Adw.ApplicationWindow):
         if terminal is not None:
             GLib.idle_add(lambda: (terminal.grab_focus(), False)[1])
         self.layouts_page.refresh()
+        if ask and layout.pending:
+            GLib.idle_add(self._ask_pending_commands, layout)
 
     def remove_layout(self, layout: RunningLayout, close_terminals: bool = True):
         if layout not in self.layouts or self._removing_layout:
@@ -170,6 +197,7 @@ class Window(Adw.ApplicationWindow):
                 self.layouts_page.refresh()
         finally:
             self._removing_layout = False
+        self._command_dialog = None
 
     def close_layout(self, layout: RunningLayout):
         self.remove_layout(layout)
@@ -609,9 +637,19 @@ class Window(Adw.ApplicationWindow):
     def load_document(self, document: dict, mode: str | None = None,
                       name: str | None = None, path: str | None = None) -> RunningLayout:
         """Add the layout as a *new running layout* and show it. The layouts that
-        are already open keep their terminals running in the background."""
+        are already open keep their terminals running in the background.
+
+        With no mode (or "ask") the terminals open as plain shells and the
+        commands stay pending: the user is asked run / type / nothing when the
+        layout is clicked in the sidebar."""
         doc = layouts.normalise(document)
-        state = layouts.state_from_document(doc, mode)
+        resolved = layouts.state_from_document(doc, None if mode in (None, "ask") else mode)
+        pending = mode in (None, "ask") and layouts.has_commands(doc)
+        state = resolved
+        if pending:
+            # same tree, but the terminals are told not to run anything yet
+            state = copy.deepcopy(resolved)
+            _mark_pending(state["tabs"])
         if doc.get("window") is not None:
             size = state.get("size") or [1150, 740]
             self.set_default_size(int(size[0]), int(size[1]))
@@ -626,8 +664,18 @@ class Window(Adw.ApplicationWindow):
             self.open_layout(tree, select=index == 0,
                              title=titles[index] if index < len(titles) else None,
                              into=layout)
+        if pending:
+            wanted = [node.get("mode") or "run"
+                      for tab in resolved["tabs"] for node in _terminal_nodes(tab)]
+            layout.pending = [
+                {"terminal": terminal, "command": terminal.command,
+                 "mode": wanted[index] if index < len(wanted) else "run"}
+                for index, terminal in enumerate(layout.terminals()) if terminal.command
+            ]
         self.view_stack.set_visible_child_name("layouts")
         self.layouts_page.refresh()
+        if layout.pending and layout is self.active_layout:
+            GLib.idle_add(self._ask_pending_commands, layout)
         return layout
 
     def open_layout_action(self):
@@ -652,19 +700,18 @@ class Window(Adw.ApplicationWindow):
 
     def _ask_layout_mode(self, document: dict):
         name = document.get("name") or "layout"
+        commands = layouts.has_commands(document)
         dialog = Adw.AlertDialog(
-            heading=f"Load “{name}”?",
-            body="The layout is added to the sidebar and keeps running next to the "
-                 "layouts already open. Run the written commands, type them at the "
-                 "prompt without running them, ignore them, or edit the layout first.")
+            heading=f"Add “{name}” to this window?",
+            body=("It joins the running layouts in the sidebar; the other layouts keep "
+                  "running. " + ("Its commands are asked about when you open it." if commands
+                                 else "It has no commands.")))
         dialog.add_response("cancel", "Cancel")
-        dialog.add_response("window", "Open in New Window")
+        dialog.add_response("window", "New Window")
         dialog.add_response("edit", "Edit First")
-        dialog.add_response("skip", "Ignore Commands")
-        dialog.add_response("type", "Type Only")
-        dialog.add_response("run", "Run Commands")
-        dialog.set_response_appearance("run", Adw.ResponseAppearance.SUGGESTED)
-        dialog.set_default_response("run")
+        dialog.add_response("add", "Add to Window")
+        dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("add")
         dialog.set_close_response("cancel")
 
         def respond(_dialog, response):
@@ -672,10 +719,10 @@ class Window(Adw.ApplicationWindow):
                 self.edit_document(document)
             elif response == "window":
                 window = self.app.new_window(empty=True)
-                window.load_document(document, document.get("commands"),
+                window.load_document(document, None,
                                      path=getattr(self, "_pending_layout_path", None))
-            elif response in ("run", "type", "skip"):
-                self.load_document(document, response,
+            elif response == "add":
+                self.load_document(document, None,
                                    path=getattr(self, "_pending_layout_path", None))
 
         dialog.connect("response", respond)
@@ -721,6 +768,43 @@ class Window(Adw.ApplicationWindow):
 
     def _editor_applied(self, document: dict, mode: str):
         self._apply_document(document, mode)
+
+    def _ask_pending_commands(self, layout: RunningLayout):
+        """A layout just got clicked and still has undecided commands."""
+        if layout.pending is None or not layout.pending or self._command_dialog:
+            return GLib.SOURCE_REMOVE
+        if layout is not self.active_layout:
+            return GLib.SOURCE_REMOVE
+        described = layout.pending_descriptions()
+        shown = "\n".join(f"    {index + 1}. {text}"
+                          for index, text in enumerate(described[:6]))
+        if len(described) > 6:
+            shown += f"\n    … and {len(described) - 6} more"
+        count = len(described)
+        dialog = Adw.AlertDialog(
+            heading=f"Commands in “{layout.name}”",
+            body=f"{count} command" + ("s are" if count != 1 else " is")
+                 + f" written in this layout:\n\n{shown}\n\n"
+                   "Run them, type them at the prompt without pressing Enter, or just "
+                   "leave the shells alone.")
+        dialog.add_response("later", "Later")
+        dialog.add_response("skip", "Just Shells")
+        dialog.add_response("type", "Type All")
+        dialog.add_response("run", "Run All")
+        dialog.add_response("as-written", "As Written")
+        dialog.set_response_appearance("as-written", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("as-written")
+        dialog.set_close_response("later")
+        self._command_dialog = dialog
+
+        def respond(_dialog, response):
+            self._command_dialog = None
+            if response in ("as-written", "run", "type", "skip"):
+                layout.resolve_pending(response)
+
+        dialog.connect("response", respond)
+        dialog.present(self)
+        return GLib.SOURCE_REMOVE
 
     def _show_layout_error(self, message: str):
         dialog = Adw.AlertDialog(heading="Layout problem", body=message)

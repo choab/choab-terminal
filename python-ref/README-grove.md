@@ -134,11 +134,29 @@ commands when the layout is loaded.
 - `~` and `$VARS` are expanded in `cwd`; a missing folder falls back to `$HOME`.
 - Files live in `~/.config/grove/layouts/` by default (any path works).
 
+Loading a file never runs anything by surprise: the layout joins the sidebar with
+its terminals opened as **plain shells in the right folders**, and the commands
+stay *waiting*. The first time you click that layout, a dialog lists them and
+asks what to do:
+
+```
+Commands in "java-api"
+  1. echo building-java; ls /tmp | head -3   (run it)
+  2. echo tests-right-here                   (type it)
+  3. date                                    (run it)
+[As Written] [Run All] [Type All] [Just Shells] [Later]
+```
+
+*As Written* respects each command's own `mode` (the `(run it)` / `(type it)`
+hint), *Run All* / *Type All* override it, *Just Shells* drops the commands, and
+*Later* keeps them waiting so the dialog comes back the next time you click the
+layout. The sidebar row shows `3 commands waiting` until you decide.
+
 Loading, saving and editing:
 
 | | |
 | --- | --- |
-| Main menu → *Open Layout File…* | pick a file, then choose **Run / Type only / Ignore / Edit first**; the window asks whether to replace its tabs or open a new window |
+| Main menu → *Open Layout File…* / sidebar *Open Layout…* | adds the file to the running layouts (or a new window, or open it in the editor); commands are asked about when the layout is clicked |
 | Main menu → *Save Layout to File…* | writes the tabs you have right now |
 | Main menu → *Edit This Layout…* | opens the editor on the current tabs |
 | `grove --layout FILE [--mode run\|type\|skip]` | load straight from the command line (`file.json` alone also works) |

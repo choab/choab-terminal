@@ -157,9 +157,29 @@ class Terminal(Vte.Terminal):
     def _write_pending_text(self):
         """Feed the command as if it had been typed, without the newline."""
         text, self.pending_text = self.pending_text, ""
-        if text:
-            self.feed(text.encode("utf-8"))
+        if text and self._child_pid > 0:
+            self.feed_child(text.encode("utf-8"))
         return GLib.SOURCE_REMOVE
+
+    def apply_command(self, mode: str, command: str | None = None):
+        """Run or type a command in the shell that is already running.
+
+        Used when a layout is loaded without deciding yet: the terminals open as
+        plain shells, and the choice is made later (run / type / nothing).
+        """
+        text = (command if command is not None else self.command) or ""
+        if not text or mode not in ("run", "type"):
+            self.mode = "skip" if mode == "skip" else self.mode
+            return
+        self.command = text
+        self.mode = mode
+        payload = text + ("\n" if mode == "run" else "")
+        if self._child_pid > 0:
+            self.feed_child(payload.encode("utf-8"))
+        else:
+            # the shell is still starting: type it as soon as it is up
+            self.pending_text = text
+            GLib.timeout_add(650, self._write_pending_text)
 
     def _title_changed(self, *_args):
         if self._on_title:

@@ -22,6 +22,9 @@ class RunningLayout:
         self.path = path
         self.document = document
         self.attention = False
+        # commands written in the layout but not decided yet: (terminal, command,
+        # intended mode) — the window asks run / type / nothing when clicked
+        self.pending: list[dict] = []
 
         self.tab_view = Adw.TabView()
         self.tab_view.set_hexpand(True)
@@ -71,11 +74,34 @@ class RunningLayout:
         self.window.layout_pages_changed(self)
 
     # -- description -----------------------------------------------------
+    # -- deferred commands -----------------------------------------------
+    def pending_commands(self) -> list[str]:
+        return [entry["command"] for entry in self.pending]
+
+    def resolve_pending(self, mode: str):
+        """mode: "as-written" keeps each command's own run/type intent, otherwise
+        "run", "type" or "skip" is applied to every waiting command."""
+        entries, self.pending = self.pending, []
+        for entry in entries:
+            chosen = entry.get("mode") or "run" if mode == "as-written" else mode
+            entry["terminal"].apply_command(chosen, entry["command"])
+        self.window.layouts_page.refresh_rows()
+
+    def pending_descriptions(self) -> list[str]:
+        out = []
+        for entry in self.pending:
+            action = "type it" if (entry.get("mode") == "type") else "run it"
+            out.append(f"{entry['command']}   ({action})")
+        return out
+
     def subtitle(self) -> str:
         tabs = self.tab_count()
         panes = self.terminal_count()
         bits = [f"{tabs} tab" + ("s" if tabs != 1 else ""),
                 f"{panes} terminal" + ("s" if panes != 1 else "")]
+        waiting = len(self.pending)
+        if waiting:
+            bits.append(f"{waiting} command" + ("s" if waiting != 1 else "") + " waiting")
         if self.path:
             bits.append(self.path.rsplit("/", 1)[-1])
         return " · ".join(bits)
