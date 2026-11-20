@@ -693,7 +693,26 @@ class Window(Adw.ApplicationWindow):
             self._label_page(page, page.get_child())
 
     def _terminal_exited(self, terminal):
-        pass  # the pane stays until the user closes it
+        # Never touch the widget tree from inside VTE's signal: the child-exited
+        # handler runs while VTE is tearing its own state down, and reparenting
+        # or closing there is what made "exit" crash.
+        if not self.config.get("close-on-exit", True):
+            return
+        GLib.idle_add(self._close_exited_terminal, terminal)
+
+    def _close_exited_terminal(self, terminal):
+        page = self._page_of(terminal)
+        if page is None or self._closing:
+            return GLib.SOURCE_REMOVE
+        group = page.get_child()
+        if isinstance(group, PaneGroup):
+            empty = group.close_terminal(terminal)
+            if empty:
+                self.tab_view.close_page(page)
+        if self.tab_view.get_n_pages() == 0:
+            # the last shell exited: the window has nothing left to show
+            self.close()
+        return GLib.SOURCE_REMOVE
 
     def _page_of(self, terminal):
         n = self.tab_view.get_n_pages()
@@ -735,19 +754,16 @@ class Window(Adw.ApplicationWindow):
 
     def _force_close(self, page):
         group: PaneGroup = page.get_child()
-        for terminal in group.terminals():
-            pty = terminal.get_pty()
-            if pty is not None:
-                pty.close()
+        if isinstance(group, PaneGroup):
+            for terminal in group.terminals():
+                terminal.close_pty()
         self.tab_view.close_page(page)
 
     def _page_detached(self, _tab_view, page, _position):
         group = page.get_child()
         if isinstance(group, PaneGroup):
             for terminal in group.terminals():
-                pty = terminal.get_pty()
-                if pty is not None:
-                    pty.close()
+                terminal.close_pty()
 
     # -- zoom ------------------------------------------------------------
     def zoom(self, delta):

@@ -178,7 +178,9 @@ class PaneGroup(Gtk.Box):
         # hand focus over before detaching, so the paned is never left holding
         # focus for a widget that is on its way out
         others = [t for t in self.terminals() if t is not terminal]
-        if others and (pane.has_focus() or terminal is self.last_focused):
+        if others:
+            # always hand focus over first: the paned must never keep a focus
+            # child that is being removed (GTK warns, and focus is lost)
             others[0].grab_focus()
         parent = pane.get_parent()
         if isinstance(parent, Gtk.Paned):

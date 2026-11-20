@@ -138,6 +138,11 @@ class Preferences(Adw.PreferencesDialog):
             "Saved workspace commands leave you at a shell instead of closing the pane",
             "keep-open"))
         behaviour.add(self._switch(
+            "Close the pane when its shell exits",
+            "Typing exit closes that pane, the tab when it was the last one, and "
+            "the window when it was the last tab",
+            "close-on-exit"))
+        behaviour.add(self._switch(
             "Ask before closing a busy tab",
             "Confirm when a command is still running in the foreground",
             "confirm-close"))

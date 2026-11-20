@@ -58,6 +58,11 @@ you maximise the window, and you can change it three ways:
 
 ## Panes
 
+Typing `exit` (or any shell dying) closes that pane; when it was the last pane
+the tab closes, and when it was the last tab the window closes — the same
+behaviour a terminal is expected to have. Preferences → Shell → *Close the pane
+when its shell exits* turns it off if you want to keep reading a dead pane.
+
 `Ctrl+Shift+D` splits right, `Ctrl+Shift+E` splits below, `Ctrl+Shift+W` closes
 the focused pane (and the tab when it was the last one). Panes nest — split a
 pane that is already part of a split. `Ctrl+Alt+Right/Left` moves between panes.
@@ -162,6 +167,7 @@ right from a pane card.
 | `start-dir` | `~` | where new terminals start |
 | `scrollback` | `20000` | lines per terminal |
 | `keep-open` | `true` | drop to a shell after a saved command |
+| `close-on-exit` | `true` | typing `exit` closes the pane, tab, then window |
 | `confirm-close` | `false` | ask before closing a busy tab |
 | `show-sidebar` | `true` | |
 | `sidebar-width` | `173` | px; drag the divider or use the presets |
@@ -209,3 +215,6 @@ equivalent. `config.json` is saved atomically; a corrupt file is set aside as
   all work.
 - Splits are a binary tree, so any pane can be split again; ratios are kept.
 - Closing a busy tab asks first only if `confirm-close` is on.
+- Pane teardown never runs inside VTE's own `child-exited` signal (closing or
+  reparenting a terminal from there is what used to crash on `exit`); the close
+  is deferred to the main loop and the pty is closed exactly once.

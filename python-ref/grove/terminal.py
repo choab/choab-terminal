@@ -53,6 +53,7 @@ class Terminal(Vte.Terminal):
         self._cwd = cwd or str(Path.home())
         self._child_pid = -1
         self._spawned = False
+        self._pty_closed = False
 
         self.set_vexpand(True)
         self.set_hexpand(True)
@@ -166,8 +167,10 @@ class Terminal(Vte.Terminal):
 
     def _child_exited(self, *_args):
         self._child_pid = -1
+        self.pending_text = ""
         if self._on_exit:
-            self._on_exit(self)
+            # the callback must not touch this widget: VTE is mid-teardown
+            GLib.idle_add(lambda: (self._on_exit(self), False)[1])
 
     def _bell(self, *_args):
         if self.config.get("bell") == "none":
@@ -193,6 +196,8 @@ class Terminal(Vte.Terminal):
 
     # -- state -----------------------------------------------------------
     def get_cwd(self) -> str:
+        if self._child_pid < 0:
+            return self._cwd
         uri = self.get_current_directory_uri()
         if uri:
             parsed = urlparse(uri)
@@ -202,6 +207,19 @@ class Terminal(Vte.Terminal):
 
     def get_tab_title(self) -> str:
         return self.get_window_title() or ""
+
+    def close_pty(self):
+        """Close the pty once, tolerating a child that already exited."""
+        if self._pty_closed:
+            return
+        self._pty_closed = True
+        pty = self.get_pty()
+        if pty is None:
+            return
+        try:
+            pty.close()
+        except GLib.Error:
+            pass
 
     def is_busy(self) -> bool:
         if self._child_pid <= 0:
