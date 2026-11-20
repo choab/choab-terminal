@@ -1,0 +1,146 @@
+# Grove
+
+A terminal in the spirit of GNOME Console, with the things I kept missing:
+a **folder browser in the sidebar** for jumping into a project with one click,
+**panes** inside tabs, **saved workspaces** (tabs + panes + folders + commands),
+**session restore**, and a preferences dialog where everything is configurable.
+
+Native GTK 4 + libadwaita + VTE — no Electron, no tmux, no extra packages.
+
+```sh
+grove                    # open a window (or raise the running one)
+grove ~/src/myproj       # open a terminal in that folder
+grove --workspace dev    # open a saved workspace
+```
+
+## Layout
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ ☰  ▭ ▦  ⌨  ⋮ │ tab tab tab + ┃ ⊕ ⋮               │
+├────────────────────┬─────────────────────────────────────────┤
+│ home ‹ aub         │                                         │
+│  📁 android-sdk  ⤷ │            terminal pane 1               │
+│  📁 Applications ⤷ │                                         │
+│  📁 bin          ⤷ │─────────────────────────────────────────│
+│  📁 Documents    ⤷ │      pane 2      │      pane 3          │
+└────────────────────┴─────────────────────────────────────────┘
+```
+
+- **Files page** — folders only (fast, no noise). Click a row to walk into it,
+  press the **⤷ button** on a row (or the ⤷ button in the sidebar header, or
+  right-click → *New Terminal Here*) to start a shell in that folder.
+  Breadcrumbs, parent folder, home and "show hidden" are in the path bar and
+  the ⋮ menu.
+- **Workspaces page** — saved layouts. `›` opens one (all tabs and panes at
+  once), `⋮` → *Open in New Window* / *Delete*. *Save Current Layout* stores
+  what you have on screen, commands included.
+
+## Tabs
+
+The tab strip is drawn by Grove itself, not by `Adw.TabBar`, so it looks and
+behaves like a browser's: tabs touch each other, rounded on top only, the
+selected tab is painted in the terminal's background colour so it reads as part
+of the page, the close button appears on hover (or on the selected tab), middle
+click closes, and everything scrolls sideways when the strip fills up. The
+header is 26 px tall, tabs are 24 px.
+
+## Sidebar width
+
+Default is **173 px** — two thirds of the 260 px the first build used, not a
+fraction of the window. It is a plain pixel width, so it does not get wider when
+you maximise the window, and you can change it three ways:
+
+- **drag the separator** (remembered as pixels)
+- the sidebar `⋮` menu: *1/3 of the window*, *2/3 of the window*, *narrow (173 px)*
+- Preferences → Layout → Sidebar width
+
+## Panes
+
+`Ctrl+Shift+D` splits right, `Ctrl+Shift+E` splits below, `Ctrl+Shift+W` closes
+the focused pane (and the tab when it was the last one). Panes nest — split a
+pane that is already part of a split. `Ctrl+Alt+Right/Left` moves between panes.
+
+## Workspaces = terminals + folders + commands
+
+A workspace is a list of tabs; each tab is a tree of panes; each pane stores a
+folder and, optionally, a command that runs when the pane opens. When the
+command finishes you are left at a shell in that folder (turn it off in
+Preferences → Shell → *Keep the pane after a command ends*).
+
+Everything is plain JSON in `~/.config/grove/config.json`:
+
+```json
+"workspaces": {
+  "dev-web": {"tabs": [
+    {"type": "split", "orientation": "h", "ratio": 0.6,
+     "a": {"type": "term", "cwd": "/home/me/web", "command": "npm run dev"},
+     "b": {"type": "term", "cwd": "/home/me/web", "command": ""}}
+  ], "created": "2026-11-20 00:20"}
+}
+```
+
+## Settings (`config.json` → `settings`)
+
+| key | default | meaning |
+| --- | --- | --- |
+| `theme` | `system` | app chrome: `system`, `light`, `dark` |
+| `terminal-theme` | `dark` | terminal colours: `system`, `light`, `dark` |
+| `font` | `Adwaita Mono 11` | font + size |
+| `font-scale` | `1.0` | zoom (Ctrl±, Ctrl+0) |
+| `opacity` | `1.0` | whole-window opacity (0.5 – 1.0) |
+| `padding` | `10` | px around the text |
+| `cursor-shape` | `block` | `block`, `ibeam`, `underline` |
+| `cursor-blink` | `true` | |
+| `bell` | `visual` | flash the pane, or `none` |
+| `shell` | `""` | empty → `$SHELL` |
+| `start-dir` | `~` | where new terminals start |
+| `scrollback` | `20000` | lines per terminal |
+| `keep-open` | `true` | drop to a shell after a saved command |
+| `confirm-close` | `false` | ask before closing a busy tab |
+| `show-sidebar` | `true` | |
+| `sidebar-width` | `173` | px; drag the separator or use the presets |
+| `sidebar-page` | `files` | `files` or `workspaces` |
+| `show-hidden` | `false` | dotfolders in the browser |
+| `restore-session` | `true` | reopen last session's tabs and panes |
+
+The preferences dialog (`Ctrl+,`) writes exactly these keys, so both routes are
+equivalent. `config.json` is saved atomically; a corrupt file is set aside as
+`config.json.broken` instead of being lost.
+
+## Keyboard
+
+| | |
+| --- | --- |
+| New tab / window | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
+| Close pane (or tab) | `Ctrl+Shift+W` |
+| Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
+| Next / previous pane | `Ctrl+Alt+Right` / `Ctrl+Alt+Left` |
+| Next / previous tab | `Ctrl+Page Down` / `Ctrl+Page Up` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Zoom in / out / reset | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
+| Sidebar | `F9`, focus browser `Ctrl+Shift+F`, up `Alt+Up`, home `Alt+Home` |
+| Save layout as workspace | `Ctrl+Shift+S` |
+| Preferences / shortcuts | `Ctrl+,` / `Ctrl+?` |
+| Quit | `Ctrl+Q` |
+
+## Files
+
+| path | what |
+| --- | --- |
+| `~/.local/bin/grove` | launcher (`python3 -m grove`) |
+| `~/.local/share/grove/grove/` | the app: `app.py` window bootstrap, `window.py` UI + actions, `panes.py` split tree, `terminal.py` VTE, `browser.py` sidebar, `prefs.py`, `config.py`, `style.css` |
+| `~/.local/share/applications/io.github.aub.Grove.desktop` | launcher entry (KRunner, app menu, "open with" for folders) |
+| `~/.config/grove/config.json` | settings, workspaces, last session |
+
+## Notes and limits
+
+- Wayland does not let an application move or tile its own windows, so "easy
+  positioning" is solved *inside* the window (panes in a tree) rather than by
+  placing windows on screen — your compositor still owns window placement.
+- The tab strip is custom, so there is no tab drag-and-drop yet: order is the
+  order you opened tabs in. Close buttons, middle click and `Ctrl+PageUp/Down`
+  all work.
+- Splits are a binary tree, so any pane can be split again; ratios are kept.
+- There is no tab drag-and-drop yet; tab order follows the order you opened.
+- Closing a busy tab asks first only if `confirm-close` is on.

@@ -1,0 +1,677 @@
+"""The Grove window: sidebar, tabs, panes and everything wired together."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
+
+from .browser import FileBrowser, WorkspaceList
+from .config import APP_NAME, VERSION, Config, start_directory
+from .panes import PaneGroup, build_tree
+from .prefs import Preferences
+from .tabstrip import TabStrip
+from .terminal import Terminal
+
+ACCELS = {
+    "new-tab": ["<Control><Shift>t"],
+    "new-window": ["<Control><Shift>n"],
+    "close-tab": ["<Control><Shift>w"],
+    "split-right": ["<Control><Shift>d"],
+    "split-down": ["<Control><Shift>e"],
+    "pane-next": ["<Control><Alt>Right"],
+    "pane-prev": ["<Control><Alt>Left"],
+    "tab-next": ["<Control>Page_Down"],
+    "tab-prev": ["<Control>Page_Up"],
+    "copy": ["<Control><Shift>c"],
+    "paste": ["<Control><Shift>v"],
+    "zoom-in": ["<Control>plus", "<Control>equal"],
+    "zoom-out": ["<Control>minus"],
+    "zoom-reset": ["<Control>0"],
+    "toggle-sidebar": ["F9"],
+    "save-workspace": ["<Control><Shift>s"],
+    "preferences": ["<Control>comma"],
+    "shortcuts": ["<Control>question"],
+    "focus-files": ["<Control><Shift>f"],
+    "dir-up": ["<Alt>Up"],
+    "dir-home": ["<Alt>Home"],
+}
+
+SHORTCUTS = [
+    ("Tabs and windows", [
+        ("New tab", "Ctrl+Shift+T"),
+        ("New window", "Ctrl+Shift+N"),
+        ("Close pane (or tab)", "Ctrl+Shift+W"),
+        ("Next / previous tab", "Ctrl+Page Down / Up"),
+    ]),
+    ("Panes", [
+        ("Split to the right", "Ctrl+Shift+D"),
+        ("Split below", "Ctrl+Shift+E"),
+        ("Next / previous pane", "Ctrl+Alt+Right / Left"),
+        ("Zoom in / out / reset", "Ctrl++ / - / 0"),
+    ]),
+    ("Sidebar", [
+        ("Show / hide sidebar", "F9"),
+        ("Focus the folder browser", "Ctrl+Shift+F"),
+        ("Parent folder / home", "Alt+Up / Alt+Home"),
+        ("New terminal in a folder", "⤷ button on a row, or the sidebar menu"),
+    ]),
+    ("Workspaces and terminal", [
+        ("Save the current tabs and panes", "Ctrl+Shift+S"),
+        ("Open a workspace", "> button on its row"),
+        ("Copy / paste", "Ctrl+Shift+C / V"),
+        ("Preferences", "Ctrl+,"),
+        ("Quit", "Ctrl+Q"),
+    ]),
+]
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app, restored: dict | None = None, initial_cwd: str | None = None,
+                 start_empty: bool = False):
+        super().__init__(application=app, title=APP_NAME)
+        self.app = app
+        self.config: Config = app.config
+        self._closing = False
+        self._setting_position = False
+        self._sidebar_ready = False
+        self.set_default_size(1150, 740)
+        self.set_size_request(560, 360)
+        self.add_css_class("grove-window")
+
+        self._build_ui()
+        self._install_actions()
+        self._install_accels()
+
+        if restored:
+            self.restore_session(restored)
+        elif not start_empty:
+            self.open_tab(cwd=initial_cwd)
+        self.apply_settings()
+
+    # -- ui --------------------------------------------------------------
+    def _build_ui(self):
+        # content side: header bar with the tab bar, and the tabs themselves
+        self.tab_view = Adw.TabView()
+        self.tab_view.connect("notify::selected-page", self._selected_page_changed)
+        self.tab_view.connect("close-page", self._close_page)
+        self.tab_view.connect("page-detached", self._page_detached)
+
+        self.tab_strip = TabStrip(self.tab_view, on_new_tab=lambda: self.open_tab())
+
+        content_header = Adw.HeaderBar()
+        content_header.set_title_widget(self.tab_strip)
+
+        self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
+        self.sidebar_toggle.set_tooltip_text("Show or hide the sidebar (F9)")
+        content_header.pack_start(self.sidebar_toggle)
+
+        split_button = Gtk.MenuButton(icon_name="view-dual-symbolic")
+        split_button.set_tooltip_text("Split the focused pane")
+        split_button.set_menu_model(self._split_menu())
+        content_header.pack_end(split_button)
+
+        menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic")
+        menu_button.set_tooltip_text("Main menu")
+        menu_button.set_menu_model(self._main_menu())
+        content_header.pack_end(menu_button)
+
+        content_view = Adw.ToolbarView()
+        content_view.add_top_bar(content_header)
+        content_view.set_content(self.tab_view)
+
+        # sidebar: folder browser + workspaces, with its own switcher
+        self.view_stack = Adw.ViewStack()
+        self.files_page = FileBrowser(
+            self.config,
+            on_terminal=lambda path: self.open_tab(cwd=path),
+            on_new_window=lambda path: self.app.new_window(cwd=path),
+            start_dir=start_directory(self.config),
+        )
+        self.workspaces_page = WorkspaceList(
+            self.config,
+            on_open=self.open_workspace,
+            on_delete=self._delete_workspace,
+            on_save_current=self.action_save_workspace,
+        )
+        self.view_stack.add_titled_with_icon(self.files_page, "files", "Files",
+                                             "folder-symbolic")
+        self.view_stack.add_titled_with_icon(self.workspaces_page, "workspaces",
+                                             "Workspaces", "view-grid-symbolic")
+        self.view_stack.set_visible_child_name(str(self.config.get("sidebar-page") or "files"))
+        self.view_stack.connect("notify::visible-child-name",
+                                lambda s, _p: self.config.set("sidebar-page", s.get_visible_child_name()))
+
+        # two icon-only toggles instead of Adw.ViewSwitcher: the switcher's
+        # labels need ~200px and the sidebar is much narrower than that
+        page = str(self.config.get("sidebar-page") or "files")
+        if page not in ("files", "workspaces"):
+            page = "files"
+        self.view_stack.set_visible_child_name(page)
+
+        self.page_toggle = Adw.ToggleGroup()
+        self.page_toggle.add(Adw.Toggle(name="files", icon_name="folder-symbolic",
+                                        tooltip="Files"))
+        self.page_toggle.add(Adw.Toggle(name="workspaces", icon_name="view-grid-symbolic",
+                                        tooltip="Workspaces"))
+
+        sidebar_header = Adw.HeaderBar()
+        sidebar_header.set_title_widget(self.page_toggle)
+        sidebar_header.pack_end(self._sidebar_menu_button())
+
+        # set the toggle, *then* wire the two-way sync: Adw.ToggleGroup picks
+        # its own default active toggle when it is created, and remembering
+        # that as a preference would flip the sidebar on the next start
+        self.page_toggle.set_active_name(page)
+        self.page_toggle.connect(
+            "notify::active-name",
+            lambda group, _p: self.view_stack.set_visible_child_name(
+                group.get_active_name() or "files"))
+        self.view_stack.connect(
+            "notify::visible-child-name",
+            lambda stack, _p: (
+                self.page_toggle.set_active_name(stack.get_visible_child_name()),
+                self.config.set("sidebar-page", stack.get_visible_child_name())))
+
+        new_here = Gtk.Button(icon_name="utilities-terminal-symbolic")
+        new_here.set_tooltip_text("New terminal in this folder")
+        new_here.set_action_name("win.new-tab-here")
+        sidebar_header.pack_end(new_here)
+
+        sidebar_view = Adw.ToolbarView()
+        sidebar_view.add_css_class("grove-sidebar")
+        sidebar_view.add_top_bar(sidebar_header)
+        sidebar_view.set_content(self.view_stack)
+        self.sidebar_view = sidebar_view
+
+        # One horizontal Gtk.Paned does the whole job: its divider is draggable
+        # with the mouse (Adw.OverlaySplitView has no resize gesture), and with
+        # resize-start-child off the sidebar keeps its pixel width when the
+        # window grows - extra space goes to the terminals.
+        self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.paned.add_css_class("grove-split")
+        self.paned.set_wide_handle(False)
+        self.paned.set_resize_start_child(False)
+        self.paned.set_shrink_start_child(False)
+        self.paned.set_resize_end_child(True)
+        self.paned.set_shrink_end_child(True)
+        self.paned.set_end_child(content_view)
+        self.paned.set_start_child(sidebar_view)
+        self.paned.connect("notify::position", self._sidebar_position_changed)
+        self.paned.connect("map", self._on_paned_map)
+
+        self.sidebar_visible = bool(self.config.get("show-sidebar"))
+        self.sidebar_toggle.set_active(self.sidebar_visible)
+        self.sidebar_toggle.connect("toggled", self._sidebar_toggled)
+        if not self.sidebar_visible:
+            self.paned.set_start_child(None)
+
+        root = Adw.ToolbarView()
+        root.set_content(self.paned)
+        self.set_content(root)
+
+        style = Adw.StyleManager.get_default()
+        style.connect("notify::dark", lambda *_a: self.apply_settings("theme"))
+
+    # -- sidebar ---------------------------------------------------------
+    def _sidebar_toggled(self, button):
+        self.show_sidebar(button.get_active())
+
+    def show_sidebar(self, visible: bool, persist: bool = True):
+        visible = bool(visible)
+        if visible and self.paned.get_start_child() is None:
+            self.paned.set_start_child(self.sidebar_view)
+            self._apply_sidebar_width()
+        elif not visible and self.paned.get_start_child() is not None:
+            self.paned.set_start_child(None)
+        self.sidebar_visible = visible
+        if persist:
+            self.config.set("show-sidebar", visible)
+        if self.sidebar_toggle.get_active() != visible:
+            self.sidebar_toggle.set_active(visible)
+
+    def _on_paned_map(self, *_args):
+        # the allocation only exists once the paned is mapped
+        self._apply_sidebar_width()
+        GLib.idle_add(self._apply_sidebar_width_idle)
+        self._sidebar_ready = True
+
+    def _apply_sidebar_width_idle(self):
+        self._apply_sidebar_width()
+        return GLib.SOURCE_REMOVE
+
+    def _sidebar_width(self) -> int:
+        try:
+            width = int(float(self.config.get("sidebar-width") or 173))
+        except (TypeError, ValueError):
+            width = 173
+        return max(120, min(2000, width))
+
+    def _apply_sidebar_width(self):
+        if self.paned.get_start_child() is None:
+            return
+        position = self._sidebar_width()
+        if self.paned.get_position() == position:
+            return
+        self._setting_position = True
+        self.paned.set_position(position)
+        GLib.idle_add(self._clear_setting_position)
+
+    def _clear_setting_position(self):
+        self._setting_position = False
+        return GLib.SOURCE_REMOVE
+
+    def _sidebar_position_changed(self, paned, _param):
+        if not self._sidebar_ready or self._setting_position:
+            return
+        position = paned.get_position()
+        if position > 60 and paned.get_start_child() is not None:
+            self.config.set("sidebar-width", position, save=False)
+
+    def set_sidebar_width(self, px: int):
+        px = max(120, int(px))
+        self.config.set("sidebar-width", px)
+        if not self.sidebar_visible:
+            self.show_sidebar(True)
+        self._apply_sidebar_width()
+
+    def set_sidebar_ratio(self, ratio: float):
+        width = self.get_width() or self.get_default_size()[0] or 1150
+        self.set_sidebar_width(int(width * ratio))
+
+    def _split_menu(self) -> Gio.Menu:
+        menu = Gio.Menu()
+        menu.append("Split Right", "win.split-right")
+        menu.append("Split Down", "win.split-down")
+        menu.append("Close Pane", "win.close-tab")
+        return menu
+
+    def _main_menu(self) -> Gio.Menu:
+        menu = Gio.Menu()
+        section = Gio.Menu()
+        section.append("New Tab", "win.new-tab")
+        section.append("New Window", "win.new-window")
+        section.append("Save Layout as Workspace…", "win.save-workspace")
+        menu.append_section(None, section)
+        section = Gio.Menu()
+        section.append("Copy", "win.copy")
+        section.append("Paste", "win.paste")
+        section.append("Preferences", "win.preferences")
+        section.append("Keyboard Shortcuts", "win.shortcuts")
+        section.append("About Grove", "win.about")
+        menu.append_section(None, section)
+        return menu
+
+    def _sidebar_menu_button(self) -> Gtk.MenuButton:
+        menu = Gio.Menu()
+        section = Gio.Menu()
+        section.append("New Terminal Here", "win.new-tab-here")
+        section.append("New Window Here", "win.new-window-here")
+        section.append("Parent Folder", "win.dir-up")
+        section.append("Home", "win.dir-home")
+        section.append("Show Hidden Folders", "win.toggle-hidden")
+        menu.append_section(None, section)
+        widths = Gio.Menu()
+        widths.append("Sidebar: 1/3 of the window", "win.sidebar-third")
+        widths.append("Sidebar: 2/3 of the window", "win.sidebar-two-thirds")
+        widths.append("Sidebar: narrow (173 px)", "win.sidebar-narrow")
+        menu.append_section(None, widths)
+        button = Gtk.MenuButton(icon_name="view-more-symbolic")
+        button.set_tooltip_text("Sidebar actions")
+        button.set_menu_model(menu)
+        return button
+
+    # -- actions ---------------------------------------------------------
+    def _install_actions(self):
+        simple = {
+            "new-tab": lambda *_: self.open_tab(),
+            "new-window": lambda *_: self.app.new_window(),
+            "close-tab": lambda *_: self.close_focused(),
+            "split-right": lambda *_: self.split(Gtk.Orientation.HORIZONTAL),
+            "split-down": lambda *_: self.split(Gtk.Orientation.VERTICAL),
+            "pane-next": lambda *_: self.focus_pane(1),
+            "pane-prev": lambda *_: self.focus_pane(-1),
+            "tab-next": lambda *_: self.cycle_tab(1),
+            "tab-prev": lambda *_: self.cycle_tab(-1),
+            "copy": lambda *_: self._with_terminal(lambda t: t.copy_text()),
+            "paste": lambda *_: self._with_terminal(lambda t: t.paste_text()),
+            "zoom-in": lambda *_: self.zoom(0.1),
+            "zoom-out": lambda *_: self.zoom(-0.1),
+            "zoom-reset": lambda *_: self.zoom(None),
+            "toggle-sidebar": lambda *_: self.show_sidebar(not self.sidebar_visible),
+            "save-workspace": lambda *_: self.action_save_workspace(),
+            "preferences": lambda *_: Preferences(self.config, self.app.apply_settings).present(self),
+            "shortcuts": lambda *_: self.show_shortcuts(),
+            "about": lambda *_: self.show_about(),
+            "focus-files": lambda *_: self.view_stack.set_visible_child_name("files"),
+            "dir-up": lambda *_: self.files_page.go_up(),
+            "dir-home": lambda *_: self.files_page.go_home(),
+            "new-tab-here": lambda *_: self.open_tab(cwd=self.files_page.current_folder()),
+            "new-window-here": lambda *_: self.app.new_window(
+                cwd=self.files_page.current_folder()),
+            "toggle-hidden": lambda *_: self.files_page.show_hidden_button.set_active(
+                not self.files_page.show_hidden_button.get_active()),
+            "sidebar-third": lambda *_: self.set_sidebar_ratio(1 / 3),
+            "sidebar-two-thirds": lambda *_: self.set_sidebar_ratio(2 / 3),
+            "sidebar-narrow": lambda *_: self.set_sidebar_width(173),
+            "close-window": lambda *_: self.close(),
+        }
+        for name, callback in simple.items():
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
+
+        open_workspace = Gio.SimpleAction.new("open-workspace", GLib.VariantType.new("s"))
+        open_workspace.connect(
+            "activate", lambda _a, param: self.open_workspace(param.get_string()))
+        self.add_action(open_workspace)
+
+    def _install_accels(self):
+        for name, combos in ACCELS.items():
+            self.app.set_accels_for_action(f"win.{name}", combos)
+
+    # -- terminals and tabs ----------------------------------------------
+    def _make_terminal(self, layout: dict) -> Terminal:
+        return Terminal(
+            self.config,
+            cwd=layout.get("cwd") or start_directory(self.config),
+            command=layout.get("command") or "",
+            on_title=self._terminal_title_changed,
+            on_exit=self._terminal_exited,
+        )
+
+    def new_pane_terminal(self, cwd: str | None = None, command: str = "") -> Terminal:
+        return self._make_terminal({"cwd": cwd or self._focused_cwd(), "command": command})
+
+    def _focused_cwd(self) -> str:
+        page = self.tab_view.get_selected_page()
+        if page is not None:
+            group = page.get_child()
+            cwd = group.cwd()
+            if cwd:
+                return cwd
+        return start_directory(self.config)
+
+    def open_tab(self, cwd: str | None = None, command: str = "", select: bool = True):
+        group = PaneGroup()
+        terminal = self.new_pane_terminal(cwd, command)
+        group.attach_first(terminal)
+        page = self.tab_view.append(group)
+        self._label_page(page, group)
+        if select:
+            self.tab_view.set_selected_page(page)
+        terminal.spawn()
+        return page
+
+    def open_layout(self, tree: dict, select: bool = True):
+        group = PaneGroup()
+        widget = build_tree(tree, self._make_terminal)
+        if widget is None:
+            widget = self._make_terminal({"cwd": None, "command": ""})
+        group.set_child(widget)
+        group.adopt()
+        page = self.tab_view.append(group)
+        self._label_page(page, group)
+        if select:
+            self.tab_view.set_selected_page(page)
+        for terminal in group.terminals():
+            terminal.spawn()
+        return page
+
+    def _label_page(self, page, group: PaneGroup):
+        terminal = group.focused_terminal()
+        title = (terminal.get_tab_title() if terminal else "") or "Terminal"
+        page.set_title(title)
+        cwd = group.cwd()
+        if cwd:
+            page.set_tooltip(cwd)
+        if page is self.tab_view.get_selected_page():
+            self.set_title(f"{title} — {APP_NAME}")
+            home = str(Path.home())
+            pretty = cwd or ""
+            if pretty.startswith(home):
+                pretty = "~" + pretty[len(home):]
+            self.set_tooltip_text(pretty or None)
+
+    def split(self, orientation: Gtk.Orientation):
+        page = self.tab_view.get_selected_page()
+        if page is None:
+            return
+        group: PaneGroup = page.get_child()
+        terminal = group.focused_terminal()
+        if terminal is None:
+            return
+        fresh = self.new_pane_terminal(terminal.get_cwd())
+        group.attach_split(terminal, orientation, fresh)
+        fresh.spawn()
+        self._label_page(page, group)
+
+    def close_focused(self):
+        page = self.tab_view.get_selected_page()
+        if page is None:
+            return
+        group: PaneGroup = page.get_child()
+        terminal = group.focused_terminal()
+        if terminal is None:
+            self.tab_view.close_page(page)
+            return
+        if len(group.terminals()) > 1:
+            if group.close_terminal(terminal):
+                self.tab_view.close_page(page)
+        else:
+            self.tab_view.close_page(page)
+
+    def focus_pane(self, delta: int):
+        page = self.tab_view.get_selected_page()
+        if page is not None:
+            page.get_child().focus_step(delta)
+
+    def cycle_tab(self, delta: int):
+        n = self.tab_view.get_n_pages()
+        if n < 2:
+            return
+        index = self.tab_view.get_page_position(self.tab_view.get_selected_page())
+        self.tab_view.set_selected_page(self.tab_view.get_nth_page((index + delta) % n))
+
+    def _with_terminal(self, callback):
+        page = self.tab_view.get_selected_page()
+        if page is None:
+            return
+        terminal = page.get_child().focused_terminal()
+        if terminal is not None:
+            callback(terminal)
+
+    def _terminal_title_changed(self, terminal, _title):
+        page = self._page_of(terminal)
+        if page is not None:
+            self._label_page(page, page.get_child())
+
+    def _terminal_exited(self, terminal):
+        pass  # the pane stays until the user closes it
+
+    def _page_of(self, terminal):
+        n = self.tab_view.get_n_pages()
+        for index in range(n):
+            page = self.tab_view.get_nth_page(index)
+            group = page.get_child()
+            if isinstance(group, PaneGroup) and terminal in group.terminals():
+                return page
+        return None
+
+    def _selected_page_changed(self, tab_view, _param):
+        page = tab_view.get_selected_page()
+        if page is not None:
+            self._label_page(page, page.get_child())
+
+    def _close_page(self, _tab_view, page):
+        group: PaneGroup = page.get_child()
+        if not isinstance(group, PaneGroup):
+            return False
+        if not self.config.get("confirm-close"):
+            return False
+        busy = [t for t in group.terminals() if t.is_busy()]
+        if not busy:
+            return False
+        self._confirm_close(page, len(busy))
+        return True
+
+    def _confirm_close(self, page, count):
+        dialog = Adw.AlertDialog(
+            heading="Close this tab?",
+            body=f"{count} terminal{'s' if count != 1 else ''} still running a command.")
+        dialog.add_response("cancel", "Keep Open")
+        dialog.add_response("close", "Close Anyway")
+        dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.connect("response", lambda _d, response:
+                       self._force_close(page) if response == "close" else None)
+        dialog.present(self)
+
+    def _force_close(self, page):
+        group: PaneGroup = page.get_child()
+        for terminal in group.terminals():
+            pty = terminal.get_pty()
+            if pty is not None:
+                pty.close()
+        self.tab_view.close_page(page)
+
+    def _page_detached(self, _tab_view, page, _position):
+        group = page.get_child()
+        if isinstance(group, PaneGroup):
+            for terminal in group.terminals():
+                pty = terminal.get_pty()
+                if pty is not None:
+                    pty.close()
+
+    # -- zoom ------------------------------------------------------------
+    def zoom(self, delta):
+        current = float(self.config.get("font-scale") or 1.0)
+        if delta is None:
+            new = 1.0
+        else:
+            new = max(0.5, min(3.0, round(current + delta, 2)))
+        self.config.set("font-scale", new)
+        self.app.apply_settings("font-scale")
+
+    # -- workspaces ------------------------------------------------------
+    def serialize(self) -> dict:
+        tabs = []
+        for index in range(self.tab_view.get_n_pages()):
+            group = self.tab_view.get_nth_page(index).get_child()
+            if isinstance(group, PaneGroup):
+                tree = group.serialize()
+                if tree:
+                    tabs.append(tree)
+        width, height = self.get_default_size()
+        return {"tabs": tabs, "size": [width, height]}
+
+    def restore_session(self, state: dict):
+        size = state.get("size") or [1150, 740]
+        try:
+            self.set_default_size(int(size[0]), int(size[1]))
+        except (TypeError, ValueError, IndexError):
+            pass
+        tabs = state.get("tabs") or []
+        for tree in tabs:
+            self.open_layout(tree, select=False)
+        if self.tab_view.get_n_pages():
+            self.tab_view.set_selected_page(self.tab_view.get_nth_page(0))
+        else:
+            self.open_tab()
+
+    def action_save_workspace(self):
+        state = self.serialize()
+        tabs = state.get("tabs") or []
+        if not tabs:
+            return
+        self._ask_name("Save layout as workspace",
+                       "Tabs, panes, folders and commands are saved together.",
+                       on_done=lambda name: self._store_workspace(name, tabs))
+
+    def _store_workspace(self, name, tabs):
+        self.config.save_workspace(name, tabs)
+        self.workspaces_page.refresh()
+        self.view_stack.set_visible_child_name("workspaces")
+
+    def open_workspace(self, name, in_new_window=False):
+        entry = self.config.workspaces.get(name) or {}
+        tabs = entry.get("tabs") or ([entry["tree"]] if entry.get("tree") else [])
+        if not tabs:
+            return
+        window = self.app.new_window() if in_new_window else self
+        for tree in tabs:
+            window.open_layout(tree)
+        if window.tab_view.get_n_pages() == 0:
+            window.open_tab()
+
+    def _delete_workspace(self, name):
+        self.config.delete_workspace(name)
+        self.workspaces_page.refresh()
+
+    def _ask_name(self, heading, body, on_done):
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        entry = Gtk.Entry(placeholder_text="e.g. dev-web")
+        entry.set_margin_top(6)
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("save", "Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+        dialog.set_close_response("cancel")
+
+        def respond(_dialog, response):
+            if response != "save":
+                return
+            name = entry.get_text().strip()
+            if name:
+                on_done(name)
+
+        dialog.connect("response", respond)
+        dialog.present(self)
+
+    # -- apply settings --------------------------------------------------
+    def apply_settings(self, changed: str = ""):
+        if changed in ("opacity", ""):
+            self.set_opacity(float(self.config.get("opacity") or 1.0))
+        if changed in ("show-sidebar", ""):
+            self.show_sidebar(bool(self.config.get("show-sidebar")), persist=False)
+        if changed in ("sidebar-width", ""):
+            self._apply_sidebar_width()
+        if changed in ("show-hidden", ""):
+            self.files_page.load(self.files_page.current_folder())
+        for index in range(self.tab_view.get_n_pages()):
+            group = self.tab_view.get_nth_page(index).get_child()
+            if isinstance(group, PaneGroup):
+                for terminal in group.terminals():
+                    terminal.apply_config()
+
+    # -- dialogs ---------------------------------------------------------
+    def show_shortcuts(self):
+        dialog = Adw.PreferencesDialog(title="Keyboard Shortcuts")
+        for title, rows in SHORTCUTS:
+            page = Adw.PreferencesPage()
+            group = Adw.PreferencesGroup(title=title)
+            page.add(group)
+            for label, accel in rows:
+                row = Adw.ActionRow(title=label)
+                keycap = Gtk.Label(label=accel)
+                keycap.add_css_class("keycap")
+                keycap.add_css_class("dim-label")
+                keycap.set_valign(Gtk.Align.CENTER)
+                row.add_suffix(keycap)
+                group.add(row)
+            dialog.add(page)
+        dialog.present(self)
+
+    def show_about(self):
+        about = Adw.AboutDialog(
+            application_name=f"{APP_NAME} — terminals and workspaces",
+            application_icon="utilities-terminal",
+            version=VERSION,
+            developer_name="built together with pi",
+            comments="A GNOME Console-like terminal with a folder browser, saved "
+                     "layouts, panes and a preferences dialog that writes plain JSON.",
+            license_type=Gtk.License.MIT_X11,
+        )
+        about.present(self)

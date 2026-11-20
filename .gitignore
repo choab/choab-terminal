@@ -1,0 +1,24 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Python prototype
+__pycache__/
+*.py[cod]
+.python-ref-venv/
+venv/
+
+# Packaging output
+/dist
+/packaging/build
+*.deb
+*.flatpak
+*.dmg
+*.msi
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
