@@ -92,8 +92,8 @@ cd python-ref
 PYTHONPATH=. python3 -m grove            # or: sh grove-launcher.sh
 ```
 
-Known prototype rough edges at the time of the copy: the GTK build was mid-refactor
-from `Adw.OverlaySplitView` to `Gtk.Paned` (so the sidebar is properly
-mouse-resizable), and the merged theme system defaults to "Follow desktop", which
-gives a light terminal on a light desktop — pick a dark theme in Preferences until
-the Rust port sets a sensible default.
+The sidebar + terminal area are a single `Gtk.Paned`: the divider is draggable with
+the mouse (width remembered in pixels), plus presets for 1/3, 2/3 of the window and
+the narrow default. The theme catalogue drives the window background, the header,
+the tab strip, the sidebar and the terminal from one palette; the default is
+`dracula`, and "Follow desktop" is still available for a system-matching chrome.

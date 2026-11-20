@@ -51,7 +51,8 @@ Default is **173 px** — two thirds of the 260 px the first build used, not a
 fraction of the window. It is a plain pixel width, so it does not get wider when
 you maximise the window, and you can change it three ways:
 
-- **drag the separator** (remembered as pixels)
+- **drag the divider** — the sidebar and the terminals live in a `Gtk.Paned`,
+  so the handle is draggable with the mouse and the width is remembered as pixels
 - the sidebar `⋮` menu: *1/3 of the window*, *2/3 of the window*, *narrow (173 px)*
 - Preferences → Layout → Sidebar width
 
@@ -84,8 +85,7 @@ Everything is plain JSON in `~/.config/grove/config.json`:
 
 | key | default | meaning |
 | --- | --- | --- |
-| `theme` | `system` | app chrome: `system`, `light`, `dark` |
-| `terminal-theme` | `dark` | terminal colours: `system`, `light`, `dark` |
+| `theme` | `dracula` | theme id from `themes.py` (20 palettes) or `system` |
 | `font` | `Adwaita Mono 11` | font + size |
 | `font-scale` | `1.0` | zoom (Ctrl±, Ctrl+0) |
 | `opacity` | `1.0` | whole-window opacity (0.5 – 1.0) |
@@ -99,7 +99,8 @@ Everything is plain JSON in `~/.config/grove/config.json`:
 | `keep-open` | `true` | drop to a shell after a saved command |
 | `confirm-close` | `false` | ask before closing a busy tab |
 | `show-sidebar` | `true` | |
-| `sidebar-width` | `173` | px; drag the separator or use the presets |
+| `sidebar-width` | `173` | px; drag the divider or use the presets |
+| `schema` | `3` | settings-version marker for one-off migrations |
 | `sidebar-page` | `files` | `files` or `workspaces` |
 | `show-hidden` | `false` | dotfolders in the browser |
 | `restore-session` | `true` | reopen last session's tabs and panes |
@@ -142,5 +143,4 @@ equivalent. `config.json` is saved atomically; a corrupt file is set aside as
   order you opened tabs in. Close buttons, middle click and `Ctrl+PageUp/Down`
   all work.
 - Splits are a binary tree, so any pane can be split again; ratios are kept.
-- There is no tab drag-and-drop yet; tab order follows the order you opened.
 - Closing a busy tab asks first only if `confirm-close` is on.

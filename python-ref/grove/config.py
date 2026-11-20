@@ -33,7 +33,9 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 
 DEFAULT_SETTINGS = {
     # appearance
-    "theme": "system",            # a theme id from themes.py, or "system"
+    "theme": "dracula",           # a theme id from themes.py, or "system"
+    "theme-chosen": False,       # set once the user picks a theme themselves
+    "schema": 3,                 # bumped when a migration has to run once
     "font": "Adwaita Mono 11",
     "font-scale": 1.0,
     "opacity": 1.0,
@@ -88,13 +90,38 @@ class Config:
             self.save()
             return
         if isinstance(raw, dict):
-            raw["settings"] = _deep_merge(DEFAULT_SETTINGS, raw.get("settings"))
+            stored = dict(raw.get("settings") or {})
+            raw["settings"] = _deep_merge(DEFAULT_SETTINGS, stored)
             # drop keys from earlier builds
             raw["settings"].pop("sidebar-fraction", None)
             raw["settings"].pop("terminal-theme", None)
+            self._migrate(raw["settings"], stored.get("schema"))
             self.data = raw
         for key in ("workspaces", "session"):
             self.data.setdefault(key, {} if key == "workspaces" else [])
+
+    @staticmethod
+    def _migrate(settings: dict, stored_version):
+        """One-off upgrades between settings schemas."""
+        try:
+            version = int(stored_version or 1)
+        except (TypeError, ValueError):
+            version = 1
+        if version < 2:
+            # the theme used to be split into "theme" + "terminal-theme", and
+            # following the desktop gave a light terminal on a light desktop;
+            # the first build with the merged catalogue defaults to dark
+            if settings.get("theme") == "system":
+                settings["theme"] = "dracula"
+        if version < 3:
+            # a build in between wrote schema 2 without converting the theme
+            if settings.get("theme") == "system" and not settings.get("theme-chosen"):
+                settings["theme"] = "dracula"
+        try:
+            settings["sidebar-width"] = int(float(settings.get("sidebar-width") or 173))
+        except (TypeError, ValueError):
+            settings["sidebar-width"] = 173
+        settings["schema"] = 3
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)

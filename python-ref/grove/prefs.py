@@ -72,6 +72,10 @@ class Preferences(Adw.PreferencesDialog):
         return row
 
     def _set(self, key, value, save=True):
+        if key == "theme":
+            # remember that this was a deliberate choice, so migrations never
+            # second-guess the theme again
+            self.config.set("theme-chosen", True, save=False)
         self.config.set(key, value, save=save)
         self.on_apply(key)
 
