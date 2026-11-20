@@ -21,6 +21,14 @@ The prototype proves the UX and the data model:
   close a pane, focus follows the pane tree, ratios remembered.
 - Workspaces = tabs + panes + folders + optional command per pane, saved as JSON
   and reopenable (`grove --workspace dev-web`), plus full session restore.
+- **Layout files**: a stand-alone JSON document (tabs, pane tree, folder, written
+  command per terminal, window/sidebar size) that can be loaded, saved or edited
+  in a built-in JSON editor. Commands can be **run**, **typed at the prompt
+  without pressing Enter**, or ignored — chosen per file, per terminal, or in a
+  dialog when loading. `grove --layout dev-web.json --mode type` from a shell.
+  The format (`grove-layout` v1) is specified in
+  [`python-ref/grove/layouts.py`](python-ref/grove/layouts.py) and is one of the
+  first things the Rust port has to reproduce, since it is plain serde structs.
 - 21 themes (Dracula, Nord, Gruvbox ×2, Solarized ×2, One Dark, Monokai,
   Tokyo Night, Catppuccin ×2, Kanagawa, Everforest ×2, Rosé Pine ×2, GitHub ×2,
   One Light, PaperColor, plus "Follow desktop"), each one colouring the window

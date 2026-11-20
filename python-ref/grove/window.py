@@ -9,6 +9,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
 from .browser import FileBrowser, WorkspaceList
 from .config import APP_NAME, VERSION, Config, start_directory
+from . import layouts
 from .panes import PaneGroup, build_tree
 from .prefs import Preferences
 from .tabstrip import TabStrip
@@ -338,6 +339,11 @@ class Window(Adw.ApplicationWindow):
         section.append("Save Layout as Workspace…", "win.save-workspace")
         menu.append_section(None, section)
         section = Gio.Menu()
+        section.append("Open Layout File…", "win.layout-open")
+        section.append("Save Layout to File…", "win.layout-save")
+        section.append("Edit This Layout…", "win.layout-edit")
+        menu.append_section(None, section)
+        section = Gio.Menu()
         section.append("Copy", "win.copy")
         section.append("Paste", "win.paste")
         section.append("Preferences", "win.preferences")
@@ -384,6 +390,9 @@ class Window(Adw.ApplicationWindow):
             "zoom-reset": lambda *_: self.zoom(None),
             "toggle-sidebar": lambda *_: self.show_sidebar(not self.sidebar_visible),
             "save-workspace": lambda *_: self.action_save_workspace(),
+            "layout-open": lambda *_: self.open_layout_action(),
+            "layout-save": lambda *_: self.save_layout_as(),
+            "layout-edit": lambda *_: self.edit_current_layout(),
             "preferences": lambda *_: Preferences(self.config, self.app.apply_settings).present(self),
             "shortcuts": lambda *_: self.show_shortcuts(),
             "about": lambda *_: self.show_about(),
@@ -416,10 +425,13 @@ class Window(Adw.ApplicationWindow):
 
     # -- terminals and tabs ----------------------------------------------
     def _make_terminal(self, layout: dict) -> Terminal:
+        raw_cwd = layout.get("cwd") or start_directory(self.config)
+        cwd = os.path.expandvars(os.path.expanduser(str(raw_cwd)))
         return Terminal(
             self.config,
-            cwd=layout.get("cwd") or start_directory(self.config),
+            cwd=cwd if os.path.isdir(cwd) else str(Path.home()),
             command=layout.get("command") or "",
+            mode=layout.get("mode") or "run",
             on_title=self._terminal_title_changed,
             on_exit=self._terminal_exited,
         )
@@ -447,7 +459,7 @@ class Window(Adw.ApplicationWindow):
         terminal.spawn()
         return page
 
-    def open_layout(self, tree: dict, select: bool = True):
+    def open_layout(self, tree: dict, select: bool = True, title: str | None = None):
         group = PaneGroup()
         widget = build_tree(tree, self._make_terminal)
         if widget is None:
@@ -456,15 +468,164 @@ class Window(Adw.ApplicationWindow):
         group.adopt()
         page = self.tab_view.append(group)
         self._label_page(page, group)
+        if title:
+            page.fixed_title = title
+            page.set_title(title)
         if select:
             self.tab_view.set_selected_page(page)
         for terminal in group.terminals():
             terminal.spawn()
         return page
 
+    # -- layout documents ----------------------------------------------
+    def document_snapshot(self, name: str = "layout", commands: str = "ask") -> dict:
+        state = self.serialize()
+        return layouts.document_from_state(
+            name, state.get("tabs") or [], commands=commands,
+            size=self.get_default_size(), sidebar=self._sidebar_width())
+
+    def load_document(self, document: dict, mode: str | None = None) -> int:
+        """Replace this window's tabs with the layout; returns the tab count."""
+        state = layouts.state_from_document(document, mode)
+        size = state.get("size") or [1150, 740]
+        if document.get("window") is not None:
+            self.set_default_size(int(size[0]), int(size[1]))
+        sidebar = state.get("sidebar")
+        if sidebar:
+            self.set_sidebar_width(int(sidebar))
+
+        while self.tab_view.get_n_pages():
+            page = self.tab_view.get_nth_page(0)
+            group = page.get_child()
+            self.tab_view.close_page(page)
+            if isinstance(group, PaneGroup):
+                for terminal in group.terminals():
+                    pty = terminal.get_pty()
+                    if pty is not None:
+                        pty.close()
+
+        titles = [tab.get("title") for tab in layouts.normalise(document)["tabs"]]
+        for index, tree in enumerate(state["tabs"]):
+            self.open_layout(tree, select=index == 0,
+                             title=titles[index] if index < len(titles) else None)
+        self.set_title(f"{layouts.normalise(document).get('name') or 'layout'} — {APP_NAME}")
+        return len(state["tabs"])
+
+    def open_layout_action(self):
+        dialog = Gtk.FileDialog(title="Open layout")
+        dialog.set_initial_folder(Gio.File.new_for_path(str(layouts.default_dir())))
+        dialog.open(self, None, self._layout_file_chosen)
+
+    def _layout_file_chosen(self, dialog, result):
+        try:
+            file = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        try:
+            document = layouts.read_file(file.get_path())
+        except layouts.LayoutError as exc:
+            self._show_layout_error(str(exc))
+            return
+        self._ask_layout_mode(document)
+
+    def _ask_layout_mode(self, document: dict):
+        name = document.get("name") or "layout"
+        dialog = Adw.AlertDialog(
+            heading=f"Load “{name}”?",
+            body="Run the written commands, type them at the prompt without running "
+                 "them, ignore them, or edit the layout first.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("edit", "Edit First")
+        dialog.add_response("skip", "Ignore Commands")
+        dialog.add_response("type", "Type Only")
+        dialog.add_response("run", "Run Commands")
+        dialog.set_response_appearance("run", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("run")
+        dialog.set_close_response("cancel")
+
+        def respond(_dialog, response):
+            if response == "edit":
+                self.edit_document(document)
+            elif response in ("run", "type", "skip"):
+                self._apply_document(document, response)
+
+        dialog.connect("response", respond)
+        dialog.present(self)
+
+    def _apply_document(self, document: dict, mode: str):
+        if self.tab_view.get_n_pages() > 0:
+            self._confirm_replace(document, mode)
+        else:
+            self.load_document(document, mode)
+
+    def _confirm_replace(self, document: dict, mode: str):
+        dialog = Adw.AlertDialog(
+            heading="Replace this window's tabs?",
+            body=f"This window has {self.tab_view.get_n_pages()} tab(s) open. The layout "
+                 "can replace them, or open in a new window.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("new", "New Window")
+        dialog.add_response("replace", "Replace")
+        dialog.set_response_appearance("replace", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("new")
+        dialog.set_close_response("cancel")
+
+        def respond(_dialog, response):
+            if response == "replace":
+                self.load_document(document, mode)
+            elif response == "new":
+                window = self.app.new_window(empty=True)
+                window.load_document(document, mode)
+
+        dialog.connect("response", respond)
+        dialog.present(self)
+
+    def save_layout_as(self):
+        dialog = Gtk.FileDialog(title="Save layout as")
+        name = (self.config.get("last-layout") or "layout").replace(" ", "-")
+        dialog.set_initial_name(f"{name}.json")
+        dialog.set_initial_folder(Gio.File.new_for_path(str(layouts.default_dir())))
+        dialog.save(self, None, self._layout_save_chosen)
+
+    def _layout_save_chosen(self, dialog, result):
+        try:
+            file = dialog.save_finish(result)
+        except GLib.Error:
+            return
+        if file is None or file.get_path() is None:
+            return
+        path = file.get_path()
+        name = Path(path).stem
+        try:
+            layouts.write_file(path, self.document_snapshot(name))
+        except OSError as exc:
+            self._show_layout_error(f"cannot write {path}: {exc}")
+            return
+        self.config.set("last-layout", name)
+
+    def edit_current_layout(self):
+        self.edit_document(self.document_snapshot(self.config.get("last-layout") or "layout"))
+
+    def edit_document(self, document: dict):
+        from .editor import LayoutEditor
+
+        LayoutEditor(self, document, on_apply=self._editor_applied).present()
+
+    def _editor_applied(self, document: dict, mode: str):
+        self._apply_document(document, mode)
+
+    def _show_layout_error(self, message: str):
+        dialog = Adw.AlertDialog(heading="Layout problem", body=message)
+        dialog.add_response("ok", "OK")
+        dialog.present(self)
+
     def _label_page(self, page, group: PaneGroup):
         terminal = group.focused_terminal()
-        title = (terminal.get_tab_title() if terminal else "") or "Terminal"
+        # a title written in a layout document wins over the shell's own title
+        fixed = getattr(page, "fixed_title", None)
+        title = fixed or (terminal.get_tab_title() if terminal else "") or "Terminal"
         page.set_title(title)
         cwd = group.cwd()
         if cwd:

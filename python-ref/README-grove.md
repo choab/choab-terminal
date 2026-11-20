@@ -81,6 +81,54 @@ Everything is plain JSON in `~/.config/grove/config.json`:
 }
 ```
 
+## Layout files (JSON you can keep, edit and share)
+
+A layout is a stand-alone JSON file: tabs, the pane tree inside each tab, a
+folder per terminal, a written command per terminal, and what to do with those
+commands when the layout is loaded.
+
+```json
+{
+  "format": "grove-layout",
+  "version": 1,
+  "name": "dev-web",
+  "commands": "ask",
+  "window": {"width": 1150, "height": 740, "sidebar": 240},
+  "tabs": [
+    {"title": "server",
+     "layout": {"type": "split", "orientation": "h", "ratio": 0.6,
+                "a": {"type": "terminal", "cwd": "~/web",
+                      "command": "npm run dev", "mode": "type"},
+                "b": {"type": "terminal", "cwd": "~/web",
+                      "command": "journalctl -f"}}}
+  ]
+}
+```
+
+- `commands` / per-terminal `mode` is one of `ask`, `run`, `type`, `skip`:
+  `run` executes the command, `type` writes it at the prompt **without pressing
+  Enter** (you can look at it and decide), `skip` opens a plain shell.
+- `tabs[].title` pins the tab label (a shell title change does not overwrite it).
+- `window` is optional: width, height and the sidebar width in pixels.
+- `~` and `$VARS` are expanded in `cwd`; a missing folder falls back to `$HOME`.
+- Files live in `~/.config/grove/layouts/` by default (any path works).
+
+Loading, saving and editing:
+
+| | |
+| --- | --- |
+| Main menu → *Open Layout File…* | pick a file, then choose **Run / Type only / Ignore / Edit first**; the window asks whether to replace its tabs or open a new window |
+| Main menu → *Save Layout to File…* | writes the tabs you have right now |
+| Main menu → *Edit This Layout…* | opens the editor on the current tabs |
+| `grove --layout FILE [--mode run\|type\|skip]` | load straight from the command line (`file.json` alone also works) |
+| `grove --layout FILE --edit` | open the editor instead of applying |
+
+The editor is a real window: monospace JSON, **Format**, **Help** (the schema),
+**Open**/**Save As**, a mode selector and **Apply Layout**. Invalid JSON or a
+broken tree is reported in a banner with the offending path
+(e.g. `tabs[0].layout.b is missing (a split needs both sides)`) and nothing is
+applied until it is valid.
+
 ## Settings (`config.json` → `settings`)
 
 | key | default | meaning |

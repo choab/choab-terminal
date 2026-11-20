@@ -126,12 +126,31 @@ class Grove(Adw.Application):
         args = command_line.get_arguments()[1:]
         self._pending_cwd = None
         self._pending_workspace = None
+        self._pending_layout = None
+        self._pending_mode = None
+        self._pending_edit = False
         index = 0
         while index < len(args):
             arg = args[index]
             if arg in ("--workspace", "-w") and index + 1 < len(args):
                 self._pending_workspace = args[index + 1]
                 index += 2
+                continue
+            if arg in ("--layout", "-l") and index + 1 < len(args):
+                self._pending_layout = args[index + 1]
+                index += 2
+                continue
+            if arg == "--mode" and index + 1 < len(args):
+                self._pending_mode = args[index + 1]
+                index += 2
+                continue
+            if arg in ("--edit", "-e"):
+                self._pending_edit = True
+                index += 1
+                continue
+            if arg.endswith(".json") and os.path.isfile(os.path.expanduser(arg)):
+                self._pending_layout = arg
+                index += 1
                 continue
             if not arg.startswith("-"):
                 candidate = os.path.abspath(os.path.expanduser(arg))
@@ -169,6 +188,14 @@ class Grove(Adw.Application):
 
     # -- windows ---------------------------------------------------------
     def do_activate(self):
+        if self._pending_layout:
+            path = os.path.expanduser(self._pending_layout)
+            mode = self._pending_mode
+            edit = self._pending_edit
+            self._pending_layout = self._pending_mode = None
+            self._pending_edit = False
+            self._load_layout_path(path, mode, edit)
+            return
         if self._pending_workspace:
             name, self._pending_workspace = self._pending_workspace, None
             window = self.new_window(empty=True)
@@ -186,6 +213,21 @@ class Grove(Adw.Application):
                     window.present()
                 return
         self.new_window().present()
+
+    def _load_layout_path(self, path: str, mode: str | None, edit: bool):
+        from . import layouts
+
+        window = self.new_window(empty=True)
+        try:
+            document = layouts.read_file(path)
+        except layouts.LayoutError as exc:
+            window._show_layout_error(str(exc))
+            window.open_tab()
+            return
+        if edit:
+            window.edit_document(document)
+            return
+        window.load_document(document, mode or document.get("commands"))
 
     def new_window(self, cwd: str | None = None, empty: bool = False) -> Window:
         window = Window(self, initial_cwd=cwd, start_empty=empty)

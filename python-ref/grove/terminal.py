@@ -41,10 +41,12 @@ class Terminal(Vte.Terminal):
     """A VTE terminal that knows its folder, its command and how to look."""
 
     def __init__(self, config: Config, cwd: str, command: str = "",
-                 on_title=None, on_exit=None, on_bell=None):
+                 mode: str = "run", on_title=None, on_exit=None, on_bell=None):
         super().__init__()
         self.config = config
         self.command = command or ""
+        self.mode = mode if mode in ("run", "type", "skip") else "run"
+        self.pending_text = self.command if self.mode == "type" and self.command else ""
         self._on_title = on_title
         self._on_exit = on_exit
         self._on_bell = on_bell
@@ -112,14 +114,17 @@ class Terminal(Vte.Terminal):
             return
         self._spawned = True
         shell = shell_path(self.config)
-        if self.command:
+        # "type" keeps the command for after the shell is up: it appears at the
+        # prompt, unexecuted; "skip" simply ignores it
+        run_command = self.command if self.mode == "run" else ""
+        if run_command:
             if Path(shell).name in SHELLS_WITH_IC:
-                script = self.command
+                script = run_command
                 if self.config.get("keep-open"):
                     script += f"\nexec {shlex.quote(shell)} -i"
                 argv = [shell, "-ic", script]
             else:
-                argv = [shell, "-c", self.command]
+                argv = [shell, "-c", run_command]
         else:
             argv = [shell]
 
@@ -145,6 +150,15 @@ class Terminal(Vte.Terminal):
             return
         self._child_pid = pid
         self.grab_focus()
+        if self.pending_text:
+            GLib.timeout_add(650, self._write_pending_text)
+
+    def _write_pending_text(self):
+        """Feed the command as if it had been typed, without the newline."""
+        text, self.pending_text = self.pending_text, ""
+        if text:
+            self.feed(text.encode("utf-8"))
+        return GLib.SOURCE_REMOVE
 
     def _title_changed(self, *_args):
         if self._on_title:
@@ -201,7 +215,10 @@ class Terminal(Vte.Terminal):
         return fg not in (-1, self._child_pid)
 
     def to_layout(self) -> dict:
-        return {"type": "term", "cwd": self.get_cwd(), "command": self.command}
+        node = {"type": "term", "cwd": self.get_cwd(), "command": self.command}
+        if self.mode != "run":
+            node["mode"] = self.mode
+        return node
 
     # -- clipboard / menu ------------------------------------------------
     def copy_text(self):
