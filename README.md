@@ -95,6 +95,43 @@ choab-terminal/
 5. **parity checks** — the same tab/pane/workspace/theme scenarios run against
    both implementations.
 
+## Build a distribution
+
+```sh
+packaging/build-dist.sh
+```
+
+Produces in `dist/`:
+
+| | |
+| --- | --- |
+| `grove-terminal-0.1.0/` | portable tree — run `bin/grove`, no install needed |
+| `grove-terminal-0.1.0.tar.gz` | the same tree, packed (correct file modes) |
+| `grove-terminal-0.1.0-1.fc44.noarch.rpm` | Fedora/RHEL package (installs `/usr/bin/grove`) |
+| `SHA256SUMS` | checksums |
+
+Ways to test it:
+
+```sh
+dist/grove-terminal-0.1.0/bin/grove                       # run in place
+dist/grove-terminal-0.1.0/install.sh                      # install to ~/.local
+dist/grove-terminal-0.1.0/bin/grove --layout \
+    examples/layouts/dev-web.json                         # bundle with a layout
+
+tar -C /tmp -xzf dist/grove-terminal-0.1.0.tar.gz         # portable copy
+/tmp/grove-terminal-0.1.0/bin/grove
+
+sudo dnf install dist/grove-terminal-0.1.0-1.fc44.noarch.rpm   # system package
+```
+
+The bundle needs `python3-gobject`, `gtk4`, `libadwaita` and `vte291-gtk4` (the
+rpm declares them; the portable tree expects them to be present). Configuration
+and layouts stay in `~/.config/grove`, so every build shares the same settings.
+
+Note: staging happens in `/tmp` because a repository on NTFS/FAT (like
+`/mnt/DATA`) ignores `chmod`, which would give every file inside the tarball the
+same mode.
+
 ## Running the prototype
 
 ```sh

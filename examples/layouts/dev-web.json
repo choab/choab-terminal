@@ -1,0 +1,22 @@
+{
+  "format": "grove-layout",
+  "version": 1,
+  "name": "dev-web",
+  "commands": "ask",
+  "window": {"width": 1150, "height": 740, "sidebar": 240},
+  "tabs": [
+    {
+      "title": "server",
+      "layout": {
+        "type": "split", "orientation": "h", "ratio": 0.62,
+        "a": {"type": "terminal", "cwd": "~", "command": "python3 -m http.server 8000"},
+        "b": {
+          "type": "split", "orientation": "v", "ratio": 0.55,
+          "a": {"type": "terminal", "cwd": "/tmp", "command": "ls -la", "mode": "run"},
+          "b": {"type": "terminal", "cwd": "~"}
+        }
+      }
+    },
+    {"title": "shell", "layout": {"type": "terminal", "cwd": "~"}}
+  ]
+}

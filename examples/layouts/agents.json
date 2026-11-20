@@ -1,0 +1,10 @@
+{
+  "format": "grove-layout",
+  "version": 1,
+  "name": "agents",
+  "commands": "skip",
+  "tabs": [
+    {"title": "claude", "layout": {"type": "terminal", "cwd": "~", "command": "claude"}},
+    {"title": "codex", "layout": {"type": "terminal", "cwd": "~", "command": "codex"}}
+  ]
+}

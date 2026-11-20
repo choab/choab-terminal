@@ -7,11 +7,32 @@ import sys
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .config import APP_ID, Config
+from .config import APP_ID, APP_NAME, VERSION, Config
 from .themes import get as get_theme
 from .window import Window
 
 CSS_FILE = "style.css"
+
+HELP = f"""\
+{APP_NAME} {VERSION} — terminals, panes and layouts in one window
+
+usage: grove [options] [folder | layout.json]
+
+  grove                    open a window (or raise the running one)
+  grove ~/src/proj         open a terminal in that folder
+  grove layout.json        add a layout file to the running layouts
+  grove --layout FILE      same, explicit
+  grove --layout FILE --mode run|type|skip
+                           decide for the written commands right away
+  grove --layout FILE --edit
+                           open the layout editor instead of applying it
+  grove --workspace NAME   open a saved workspace as a running layout
+  grove --version          print the version
+  grove --help             this text
+
+A layout file is JSON: tabs, a pane tree, a folder and a command per terminal.
+See the README or the editor's Help button for the schema.
+"""
 
 
 def theme_css(theme) -> str:
@@ -124,6 +145,12 @@ class Grove(Adw.Application):
 
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
+        if "--version" in args or "-V" in args:
+            print(f"{APP_NAME} {VERSION}")
+            return 0
+        if "--help" in args or "-h" in args:
+            print(HELP)
+            return 0
         self._pending_cwd = None
         self._pending_workspace = None
         self._pending_layout = None

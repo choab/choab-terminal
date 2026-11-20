@@ -1,0 +1,21 @@
+{
+  "format": "grove-layout",
+  "version": 1,
+  "name": "java-api",
+  "commands": "ask",
+  "window": {"width": 1150, "height": 740, "sidebar": 173},
+  "tabs": [
+    {
+      "title": "build",
+      "layout": {
+        "type": "split", "orientation": "h", "ratio": 0.55,
+        "a": {"type": "terminal", "cwd": "~/src", "command": "mvn -q -DskipTests package"},
+        "b": {"type": "terminal", "cwd": "~/src", "command": "mvn quarkus:dev", "mode": "type"}
+      }
+    },
+    {
+      "title": "logs",
+      "layout": {"type": "terminal", "cwd": "~/src", "command": "tail -f target/quarkus.log"}
+    }
+  ]
+}
