@@ -101,6 +101,10 @@ class Window(Adw.ApplicationWindow):
         self.tab_strip = TabStrip(self.tab_view, on_new_tab=lambda: self.open_tab())
 
         content_header = Adw.HeaderBar()
+        # window buttons live at the end of the *content* header, and nowhere
+        # else: a second set in the sidebar header reserves ~96px there
+        content_header.set_show_start_title_buttons(False)
+        content_header.set_show_end_title_buttons(True)
         content_header.set_title_widget(self.tab_strip)
 
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
@@ -157,6 +161,10 @@ class Window(Adw.ApplicationWindow):
                                         tooltip="Workspaces"))
 
         sidebar_header = Adw.HeaderBar()
+        # the window buttons belong to the content header only; without this the
+        # sidebar reserves ~96px for a second set and cannot get narrower than 245
+        sidebar_header.set_show_end_title_buttons(False)
+        sidebar_header.set_show_start_title_buttons(False)
         sidebar_header.set_title_widget(self.page_toggle)
         sidebar_header.pack_end(self._sidebar_menu_button())
 
@@ -199,7 +207,18 @@ class Window(Adw.ApplicationWindow):
         self.paned.set_end_child(content_view)
         self.paned.set_start_child(sidebar_view)
         self.paned.connect("notify::position", self._sidebar_position_changed)
+        self.paned.connect("notify::width", self._reassert_sidebar_width)
         self.paned.connect("map", self._on_paned_map)
+
+        # only a real divider drag should be remembered: GTK also moves the
+        # position by itself during layout, and that is not a preference
+        self._dragging_sidebar = False
+        drag = Gtk.GestureDrag()
+        drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        drag.connect("drag-begin", self._sidebar_drag_begin)
+        drag.connect("drag-end", self._sidebar_drag_end)
+        drag.connect("cancel", self._sidebar_drag_end)
+        self.paned.add_controller(drag)
 
         self.sidebar_visible = bool(self.config.get("show-sidebar"))
         self.sidebar_toggle.set_active(self.sidebar_visible)
@@ -232,14 +251,31 @@ class Window(Adw.ApplicationWindow):
             self.sidebar_toggle.set_active(visible)
 
     def _on_paned_map(self, *_args):
-        # the allocation only exists once the paned is mapped
+        # the allocation only exists once the paned is mapped, and GTK adjusts
+        # the position once more while it lays the children out
         self._apply_sidebar_width()
-        GLib.idle_add(self._apply_sidebar_width_idle)
         self._sidebar_ready = True
+        GLib.idle_add(self._settle_sidebar_width)
+        GLib.timeout_add(120, self._settle_sidebar_width_once)
 
-    def _apply_sidebar_width_idle(self):
+    def _settle_sidebar_width(self):
         self._apply_sidebar_width()
         return GLib.SOURCE_REMOVE
+
+    def _settle_sidebar_width_once(self):
+        if not self._dragging_sidebar:
+            self._apply_sidebar_width()
+        return GLib.SOURCE_REMOVE
+
+    def _reassert_sidebar_width(self, *_args):
+        """Keep the sidebar at its pixel width when the window is resized, but
+        never fight a divider drag."""
+        if self._dragging_sidebar or self._setting_position or not self._sidebar_ready:
+            return
+        if self.paned.get_start_child() is None:
+            return
+        if self.paned.get_position() != self._sidebar_width():
+            self._apply_sidebar_width()
 
     def _sidebar_width(self) -> int:
         try:
@@ -262,8 +298,15 @@ class Window(Adw.ApplicationWindow):
         self._setting_position = False
         return GLib.SOURCE_REMOVE
 
+    def _sidebar_drag_begin(self, *_args):
+        self._dragging_sidebar = True
+
+    def _sidebar_drag_end(self, *_args):
+        self._dragging_sidebar = False
+
     def _sidebar_position_changed(self, paned, _param):
-        if not self._sidebar_ready or self._setting_position:
+        if (not self._sidebar_ready or self._setting_position
+                or not self._dragging_sidebar):
             return
         position = paned.get_position()
         if position > 60 and paned.get_start_child() is not None:

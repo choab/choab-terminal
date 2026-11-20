@@ -235,3 +235,17 @@ windowtitle label.subtitle {
     padding: 0;
     margin: 0 2px;
 }
+
+/* the sidebar header packs a toggle group and two buttons into ~170px */
+.grove-sidebar headerbar togglebutton,
+.grove-sidebar headerbar button,
+.grove-sidebar headerbar menubutton > button {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 0;
+}
+
+.grove-sidebar headerbar toggle-group > separator {
+    min-width: 1px;
+}
