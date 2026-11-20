@@ -52,11 +52,12 @@ design tokens (24 px tabs, 26 px header, hairline borders).
 choab-terminal/
 ├── README.md            this file
 ├── python-ref/          working prototype (GTK4 + libadwaita + VTE, Python)
-│   ├── grove/*.py       app, window, panes, tabstrip, browser, terminal, prefs,
-│   │                    config, themes
-│   ├── style.css        layout + chrome CSS (carries over to the Rust build)
+│   ├── grove/           the package
+│   │   ├── app.py window.py panes.py tabstrip.py browser.py
+│   │   ├── terminal.py prefs.py config.py themes.py
+│   │   └── style.css    layout + chrome CSS (carries over to the Rust build)
 │   ├── README-grove.md  the prototype's own documentation
-│   └── grove-launcher.sh
+│   └── grove-launcher.sh  dev launcher (`sh python-ref/grove-launcher.sh`)
 └── (planned)
     ├── Cargo.toml       workspace root
     ├── crates/

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Grove - GNOME Console-like terminal with a folder browser, panes and workspaces.
-#   grove            open (or raise) a window
-#   grove <folder>   open with a terminal in that folder
-#   grove --prefs    open straight into Preferences
-here="$HOME/.local/share/grove"
-[ -d "$here/grove" ] || { echo "grove: $here/grove is missing" >&2; exit 1; }
+# Dev launcher for the Grove prototype, run from anywhere inside this repo:
+#   sh python-ref/grove-launcher.sh            open a window
+#   sh python-ref/grove-launcher.sh ~/src/app  open one in that folder
+#   sh python-ref/grove-launcher.sh -w dev-web open a workspace
+# Uses the config in ~/.config/grove (shared with the installed copy).
+here=$(cd "$(dirname "$0")" && pwd)
 exec env PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" python3 -m grove "$@"
