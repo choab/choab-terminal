@@ -38,6 +38,10 @@ from pathlib import Path
 FORMAT = "grove-layout"
 VERSION = 1
 MODES = ("ask", "run", "type", "skip")
+DOCUMENT_KEYS = {"format", "version", "name", "commands", "window", "tabs"}
+TAB_KEYS = {"title", "layout"}
+TERMINAL_KEYS = {"type", "cwd", "command", "mode", "title"}
+SPLIT_KEYS = {"type", "orientation", "ratio", "a", "b"}
 
 DEFAULT_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "grove" / "layouts"
 
@@ -118,6 +122,8 @@ def validate(document) -> list[str]:
         problems.append(f"format should be {FORMAT!r}, found {document.get('format')!r}")
     if document.get("version") not in (None, VERSION):
         problems.append(f"unsupported version {document.get('version')!r} (this build reads {VERSION})")
+    for key in sorted(set(document) - DOCUMENT_KEYS):
+        problems.append(f"unknown key {key!r} in the document")
     if document.get("commands") not in (None, *MODES):
         problems.append(f"commands must be one of {', '.join(MODES)}")
     window = document.get("window")
@@ -139,6 +145,8 @@ def validate(document) -> list[str]:
         if not isinstance(tab, dict):
             problems.append(f"{where} must be an object")
             continue
+        for key in sorted(set(tab) - TAB_KEYS):
+            problems.append(f"unknown key {key!r} in {where}")
         tree = tab.get("layout", tab if tab.get("type") else None)
         if tree is None:
             problems.append(f"{where}.layout is missing")
@@ -153,6 +161,9 @@ def _validate_node(node, where: str) -> list[str]:
         return [f"{where} must be an object"]
     kind = node.get("type", "terminal")
     if kind in ("terminal", "term"):
+        for key in sorted(set(node) - TERMINAL_KEYS):
+            problems.append(f"unknown key {key!r} in {where} (terminals take "
+                            "cwd, command, mode, title)")
         if "cwd" in node and not isinstance(node["cwd"], str):
             problems.append(f"{where}.cwd must be a string")
         if "command" in node and not isinstance(node["command"], str):
@@ -161,6 +172,9 @@ def _validate_node(node, where: str) -> list[str]:
             problems.append(f"{where}.mode must be one of {', '.join(MODES)}")
         return problems
     if kind == "split":
+        for key in sorted(set(node) - SPLIT_KEYS):
+            problems.append(f"unknown key {key!r} in {where} (splits take "
+                            "orientation, ratio, a, b)")
         orientation = node.get("orientation", "h")
         if orientation not in ("h", "v", "horizontal", "vertical"):
             problems.append(f"{where}.orientation must be h or v")
@@ -199,6 +213,9 @@ def normalise(document: dict) -> dict:
 def _normalise_node(node: dict) -> dict:
     kind = node.get("type", "terminal")
     if kind == "split":
+        for key in sorted(set(node) - SPLIT_KEYS):
+            problems.append(f"unknown key {key!r} in {where} (splits take "
+                            "orientation, ratio, a, b)")
         orientation = node.get("orientation", "h")
         return {
             "type": "split",

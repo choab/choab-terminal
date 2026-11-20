@@ -236,8 +236,7 @@ windowtitle label.subtitle {
     margin: 0 2px;
 }
 
-/* the sidebar header packs a toggle group and two buttons into ~170px */
-.grove-sidebar headerbar togglebutton,
+/* the sidebar header packs a toggle group and two buttons into ~170px */.grove-sidebar headerbar togglebutton,
 .grove-sidebar headerbar button,
 .grove-sidebar headerbar menubutton > button {
     min-width: 22px;
@@ -248,4 +247,37 @@ windowtitle label.subtitle {
 
 .grove-sidebar headerbar toggle-group > separator {
     min-width: 1px;
+}
+
+/* ---- visual layout editor ------------------------------------------ */
+
+.grove-layout-tabs {
+    background-color: alpha(currentColor, 0.04);
+    border-right: 1px solid alpha(@borders, 0.6);
+}
+
+.grove-pane-card {
+    background-color: alpha(@accent_bg_color, 0.07);
+    border: 1px solid alpha(@borders, 0.6);
+    border-radius: 10px;
+}
+
+.grove-pane-card:hover {
+    background-color: alpha(@accent_bg_color, 0.11);
+}
+
+.grove-split-editor {
+    border: 1px dashed alpha(@borders, 0.75);
+    border-radius: 10px;
+    padding: 4px;
+}
+
+.grove-split-editor > separator {
+    min-width: 6px;
+    min-height: 6px;
+    background: transparent;
+}
+
+.grove-layout-editor {
+    background-color: alpha(currentColor, 0.02);
 }

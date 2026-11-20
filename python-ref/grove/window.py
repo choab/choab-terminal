@@ -611,7 +611,8 @@ class Window(Adw.ApplicationWindow):
     def edit_document(self, document: dict):
         from .editor import LayoutEditor
 
-        LayoutEditor(self, document, on_apply=self._editor_applied).present()
+        LayoutEditor(self, document, on_apply=self._editor_applied,
+                     config=self.config).present()
 
     def _editor_applied(self, document: dict, mode: str):
         self._apply_document(document, mode)

@@ -71,7 +71,8 @@ def _deep_merge(base, extra):
 class Config:
     def __init__(self, path: Path = CONFIG_FILE):
         self.path = Path(path)
-        self.data = {"settings": dict(DEFAULT_SETTINGS), "workspaces": {}, "session": []}
+        self.data = {"settings": dict(DEFAULT_SETTINGS), "workspaces": {},
+                     "snippets": [], "session": []}
         self.load()
 
     # -- disk ------------------------------------------------------------
@@ -97,7 +98,7 @@ class Config:
             raw["settings"].pop("terminal-theme", None)
             self._migrate(raw["settings"], stored.get("schema"))
             self.data = raw
-        for key in ("workspaces", "session"):
+        for key in ("workspaces", "snippets", "session"):
             self.data.setdefault(key, {} if key == "workspaces" else [])
 
     @staticmethod
@@ -165,6 +166,28 @@ class Config:
     def delete_workspace(self, name: str):
         if self.workspaces.pop(name, None) is not None:
             self.save()
+
+    # -- snippets --------------------------------------------------------
+    @property
+    def snippets(self) -> list:
+        return self.data.setdefault("snippets", [])
+
+    def add_snippet(self, name: str, command: str):
+        command = (command or "").strip()
+        if not command:
+            return
+        name = (name or command.split()[0]).strip()
+        for snippet in self.snippets:
+            if snippet.get("name") == name:
+                snippet["command"] = command
+                self.save()
+                return
+        self.snippets.append({"name": name, "command": command})
+        self.save()
+
+    def remove_snippet(self, name: str):
+        self.data["snippets"] = [s for s in self.snippets if s.get("name") != name]
+        self.save()
 
     # -- session ---------------------------------------------------------
     def store_session(self, windows: list):

@@ -123,11 +123,28 @@ Loading, saving and editing:
 | `grove --layout FILE [--mode run\|type\|skip]` | load straight from the command line (`file.json` alone also works) |
 | `grove --layout FILE --edit` | open the editor instead of applying |
 
-The editor is a real window: monospace JSON, **Format**, **Help** (the schema),
-**Open**/**Save As**, a mode selector and **Apply Layout**. Invalid JSON or a
-broken tree is reported in a banner with the offending path
-(e.g. `tabs[0].layout.b is missing (a split needs both sides)`) and nothing is
-applied until it is valid.
+The editor is a real window with two views of the same document — **Visual**
+(the default) and **JSON** — switched from the header:
+
+- **Visual**: a tab list on the left (add / remove / rename), and the pane tree
+  of the selected tab on the right. Each pane is a card: *title*, *mode*
+  (Run / Type only / Skip), `↔` split side by side, `↕` split top/bottom, `✕`
+  remove, **Folder** with a native folder chooser, and a **command** field with a
+  **snippets** menu (insert a saved command) and `＋` (save the current command
+  as a snippet). Splits show their ratio and can be flipped or merged back.
+  Dragging a divider in the visual tree updates the `ratio` in the document.
+- **JSON**: the same document as text, with **Format** and **Help** (schema).
+  Switching views syncs both ways — JSON is the source of truth, so hand edits
+  show up in the visual view and vice versa.
+- Invalid JSON or a broken tree is reported in a banner with the offending path
+  (e.g. `tabs[0].layout.b is missing (a split needs both ends)` or
+  `unknown key 'cmnd' in tabs[0].layout.b`) and nothing is applied until it is
+  valid. Unknown keys are rejected on purpose: a typo silently ignored in a file
+  you keep is worse than an error.
+
+Snippets live in `config.json` → `snippets`: `[{"name": "syslog", "command":
+"tail -f /var/log/syslog"}]`; they are shared by every layout and can be added
+right from a pane card.
 
 ## Settings (`config.json` → `settings`)
 

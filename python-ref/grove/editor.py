@@ -22,18 +22,20 @@ MODES = [
 
 
 class LayoutEditor(Adw.Window):
-    def __init__(self, parent, document: dict | None = None, on_apply=None):
+    def __init__(self, parent, document: dict | None = None, on_apply=None, config=None):
         super().__init__(transient_for=parent, modal=True)
         self.set_title("Layout")
-        self.set_default_size(880, 640)
-        self.set_size_request(520, 360)
+        self.set_default_size(1020, 700)
+        self.set_size_request(620, 420)
         self.on_apply = on_apply
+        self.config = config
         self.path = None
 
         document = layouts.normalise(document) if document else layouts.normalise(
             {"name": "new-layout", "commands": "ask", "tabs": [{"title": "tab 1",
              "layout": {"type": "terminal", "cwd": "~", "command": ""}}]})
         self.document_name = document.get("name", "layout")
+        self.document = document
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -71,8 +73,6 @@ class LayoutEditor(Adw.Window):
 
         # text area -------------------------------------------------------
         self.banner = Adw.Banner(title="", revealed=False)
-        banner_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        banner_box.append(self.banner)
 
         self.buffer = Gtk.TextBuffer()
         self.buffer.set_text(layouts.pretty(document))
@@ -92,8 +92,34 @@ class LayoutEditor(Adw.Window):
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(self.view)
         scroller.set_vexpand(True)
-        banner_box.append(scroller)
-        toolbar.set_content(banner_box)
+        self.json_page = scroller
+
+        # visual builder ---------------------------------------------------
+        from .visual_editor import LayoutBuilder
+
+        self.builder = LayoutBuilder(self.config, document,
+                                     on_change=lambda _doc: self.banner.set_revealed(False))
+        self.builder.set_vexpand(True)
+
+        self.view_stack = Gtk.Stack()
+        self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.view_stack.set_transition_duration(120)
+        self.view_stack.add_named(self.builder, "visual")
+        self.view_stack.add_named(self.json_page, "json")
+
+        self.view_toggle = Adw.ToggleGroup()
+        self.view_toggle.add(Adw.Toggle(name="visual", icon_name="view-grid-symbolic",
+                                        tooltip="Build the layout visually"))
+        self.view_toggle.add(Adw.Toggle(name="json", icon_name="text-x-generic-symbolic",
+                                        tooltip="Edit the JSON directly"))
+        header.set_title_widget(self.view_toggle)
+
+        view_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        view_content.append(self.banner)
+        view_content.append(self.view_stack)
+        toolbar.set_content(view_content)
+        self.view_toggle.set_active_name("visual")
+        self.view_toggle.connect("notify::active-name", self._view_changed)
 
         # bottom bar: mode + apply ----------------------------------------
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -125,7 +151,7 @@ class LayoutEditor(Adw.Window):
         toolbar.add_bottom_bar(bottom_bar)
 
         self.set_content(toolbar)
-        self.view.grab_focus()
+        self.view_stack.set_visible_child_name("visual")
 
     # -- text ------------------------------------------------------------
     def get_text(self) -> str:
@@ -200,23 +226,59 @@ class LayoutEditor(Adw.Window):
         self.path = file.get_path()
         self.banner.set_revealed(False)
 
+    # -- visual / json --------------------------------------------------
+    def _view_changed(self, toggle, _param):
+        name = toggle.get_active_name()
+        if name is None or name == self.view_stack.get_visible_child_name():
+            return
+        if name == "json":
+            self.buffer.set_text(layouts.pretty(self.builder.document))
+            self.view_stack.set_visible_child_name("json")
+            self.view.grab_focus()
+            return
+        raw, problem = self._parsed_text()
+        if problem:
+            self.show_error(problem)
+            toggle.set_active_name("json")
+            return
+        self.builder.document = layouts.normalise(raw)
+        self.builder.refresh()
+        self.view_stack.set_visible_child_name("visual")
+
+    def _parsed_text(self):
+        try:
+            raw = json.loads(self.get_text())
+        except ValueError as exc:
+            return None, f"not valid JSON: {exc}"
+        problems = layouts.validate(raw)
+        if problems:
+            return None, problems[0]
+        return layouts.normalise(raw), None
+
+    def current_document(self):
+        """Whatever the active view holds, normalised."""
+        if self.view_stack.get_visible_child_name() == "visual":
+            document = layouts.normalise(self.builder.document)
+            problems = layouts.validate(document)
+            if problems:
+                self.show_error(problems[0])
+                return None
+            return document
+        document, problem = self._parsed_text()
+        if problem:
+            self.show_error(problem)
+            return None
+        return document
+
     # -- apply -----------------------------------------------------------
     def selected_mode(self) -> str:
         index = self.mode_combo.get_selected()
         return MODES[max(0, min(len(MODES) - 1, index))][1]
 
     def apply(self):
-        try:
-            raw = json.loads(self.get_text())
-        except ValueError as exc:
-            self.show_error(f"not valid JSON: {exc}")
+        document = self.current_document()
+        if document is None:
             return
-        problems = layouts.validate(raw)
-        if problems:
-            self.show_error(problems[0] + (f"  (+{len(problems) - 1} more)"
-                                           if len(problems) > 1 else ""))
-            return
-        document = layouts.normalise(raw)
         if self.on_apply is not None:
             self.on_apply(document, self.selected_mode())
         self.close()

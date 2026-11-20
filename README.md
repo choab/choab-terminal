@@ -23,7 +23,9 @@ The prototype proves the UX and the data model:
   and reopenable (`grove --workspace dev-web`), plus full session restore.
 - **Layout files**: a stand-alone JSON document (tabs, pane tree, folder, written
   command per terminal, window/sidebar size) that can be loaded, saved or edited
-  in a built-in JSON editor. Commands can be **run**, **typed at the prompt
+  in a built-in editor with two views — a **visual builder** (tab list, pane
+  cards, native folder chooser, command field with snippets, draggable ratios)
+  and the **raw JSON**, kept in sync. Commands can be **run**, **typed at the prompt
   without pressing Enter**, or ignored — chosen per file, per terminal, or in a
   dialog when loading. `grove --layout dev-web.json --mode type` from a shell.
   The format (`grove-layout` v1) is specified in
