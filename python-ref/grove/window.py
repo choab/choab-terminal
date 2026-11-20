@@ -437,6 +437,11 @@ class Window(Adw.ApplicationWindow):
 
     def _sidebar_drag_end(self, *_args):
         self._dragging_sidebar = False
+        # flush the width that was kept in memory during the drag
+        try:
+            self.config.save()
+        except OSError:
+            pass
 
     def _sidebar_position_changed(self, paned, _param):
         if (not self._sidebar_ready or self._setting_position
@@ -579,6 +584,7 @@ class Window(Adw.ApplicationWindow):
             mode=layout.get("mode") or "run",
             on_title=self._terminal_title_changed,
             on_exit=self._terminal_exited,
+            on_bell=self._terminal_belled,
         )
 
     def new_pane_terminal(self, cwd: str | None = None, command: str = "") -> Terminal:
@@ -882,6 +888,16 @@ class Window(Adw.ApplicationWindow):
             _layout, page = found
             self._label_page(page, page.get_child())
 
+    def _terminal_belled(self, terminal):
+        """Fire when a terminal rings: mark its layout if it is in the background."""
+        found = self._page_of(terminal)
+        if found is None:
+            return
+        layout, _page = found
+        if layout is not self.active_layout and not layout.attention:
+            layout.attention = True
+            self.layouts_page.refresh_rows()
+
     def _terminal_exited(self, terminal):
         # Never touch the widget tree from inside VTE's signal: the child-exited
         # handler runs while VTE is tearing its own state down, and reparenting
@@ -1046,8 +1062,18 @@ class Window(Adw.ApplicationWindow):
             self.open_tab(into=layout)
 
     def action_save_workspace(self):
-        state = self.serialize()
-        tabs = state.get("tabs") or []
+        # workspaces store pane trees (session shape); collect them from the
+        # active layout only, matching what open_workspace expects
+        layout = self.active_layout
+        if layout is None:
+            return
+        tabs = []
+        for page in layout.pages():
+            group = page.get_child()
+            if isinstance(group, PaneGroup):
+                tree = group.serialize()
+                if tree:
+                    tabs.append(tree)
         if not tabs:
             return
         self._ask_name("Save layout as workspace",
@@ -1056,25 +1082,27 @@ class Window(Adw.ApplicationWindow):
 
     def _store_workspace(self, name, tabs):
         self.config.save_workspace(name, tabs)
-        self.workspaces_page.refresh()
-        self.view_stack.set_visible_child_name("workspaces")
+        self.layouts_page.refresh()
+        self.view_stack.set_visible_child_name("layouts")
 
     def open_workspace(self, name, in_new_window=False):
         entry = self.config.workspaces.get(name) or {}
         tabs = entry.get("tabs") or ([entry["tree"]] if entry.get("tree") else [])
         if not tabs:
             return
+        # "ask" + mode None => commands stay pending until the user decides,
+        # exactly like opening a layout file (never run by surprise)
         document = {
-            "format": "grove-layout", "version": 1, "name": name, "commands": "run",
+            "format": "grove-layout", "version": 1, "name": name, "commands": "ask",
             "tabs": [{"title": f"tab {index + 1}", "layout": tree}
                      for index, tree in enumerate(tabs)],
         }
         window = self.app.new_window(empty=True) if in_new_window else self
-        window.load_document(document, "run", name=name)
+        window.load_document(document, None, name=name)
 
     def _delete_workspace(self, name):
         self.config.delete_workspace(name)
-        self.workspaces_page.refresh()
+        self.layouts_page.refresh()
 
     def _ask_name(self, heading, body, on_done):
         dialog = Adw.AlertDialog(heading=heading, body=body)

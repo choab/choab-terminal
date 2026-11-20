@@ -49,9 +49,20 @@ class TabButton(Gtk.Box):
         click.connect("released", self._clicked)
         self.add_controller(click)
 
-        page.connect("notify::title", lambda *_: self.refresh())
-        page.connect("notify::tooltip", lambda *_: self.refresh())
+        self._page_handler_ids = [
+            page.connect("notify::title", lambda *_: self.refresh()),
+            page.connect("notify::tooltip", lambda *_: self.refresh()),
+        ]
         self.refresh()
+
+    def disconnect_handlers(self):
+        """Drop the page signals so a rebuilt strip does not pile up handlers."""
+        for handler_id in getattr(self, "_page_handler_ids", []):
+            try:
+                self.page.disconnect(handler_id)
+            except (TypeError, AttributeError):
+                pass
+        self._page_handler_ids = []
 
     def refresh(self):
         title = self.page.get_title() or "Terminal"
@@ -116,12 +127,10 @@ class TabStrip(Gtk.Box):
 
     # -- syncing ---------------------------------------------------------
     def rebuild(self):
-        seen = set()
         while (child := self.tabs_box.get_first_child()) is not None:
-            page = getattr(child, "page", None)
+            if hasattr(child, "disconnect_handlers"):
+                child.disconnect_handlers()
             self.tabs_box.remove(child)
-            if page is not None:
-                seen.add(id(page))
         buttons = {}
         for index in range(self.tab_view.get_n_pages()):
             page = self.tab_view.get_nth_page(index)

@@ -48,11 +48,12 @@ DEFAULT_SETTINGS = {
     "start-dir": "~",             # where new terminals start
     "scrollback": 20000,
     "keep-open": True,            # after a saved command ends, drop to a shell
+    "close-on-exit": True,        # typing exit closes the pane/tab/window
     "confirm-close": False,       # ask before closing a tab with a running process
     # sidebar / window
     "show-sidebar": True,
     "sidebar-width": 173,        # px; 2/3 of the 260 px the first build used
-    "sidebar-page": "files",      # files | workspaces
+    "sidebar-page": "files",      # files | layouts
     "show-hidden": False,
     "restore-session": True,
 }
@@ -83,9 +84,15 @@ class Config:
             self.save()
             return
         except (OSError, ValueError):
-            # keep the broken file around, start from defaults
+            # keep the broken file around, start from defaults. Never overwrite
+            # a previous backup: keep .json.broken, then .broken-1, -2, ...
             try:
-                self.path.rename(self.path.with_suffix(".json.broken"))
+                backup = self.path.with_suffix(".json.broken")
+                count = 1
+                while backup.exists():
+                    backup = self.path.with_suffix(f".json.broken-{count}")
+                    count += 1
+                self.path.rename(backup)
             except OSError:
                 pass
             self.save()
@@ -122,6 +129,11 @@ class Config:
             settings["sidebar-width"] = int(float(settings.get("sidebar-width") or 173))
         except (TypeError, ValueError):
             settings["sidebar-width"] = 173
+        # an old preferences build stored the bell as a bool via a SwitchRow
+        if settings.get("bell") is False:
+            settings["bell"] = "none"
+        elif settings.get("bell") is True:
+            settings["bell"] = "visual"
         settings["schema"] = 3
 
     def save(self):

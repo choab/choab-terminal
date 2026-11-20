@@ -48,18 +48,6 @@ class Preferences(Adw.PreferencesDialog):
                     lambda r, _p: self._set(key, round(r.get_value(), digits)))
         return row
 
-    def _percent_spin(self, title: str, subtitle: str, key, low, high, step):
-        """A 0..100 spin row for a setting stored as a 0..1 fraction."""
-        current = float(self.config.get(key) or 0.667) * 100
-        adjustment = Gtk.Adjustment(value=current, lower=low, upper=high,
-                                    step_increment=step, page_increment=step * 2,
-                                    page_size=0)
-        row = Adw.SpinRow(title=title, subtitle=subtitle, adjustment=adjustment,
-                          climb_rate=0.25, digits=0)
-        row.connect("notify::value",
-                    lambda r, _p: self._set(key, round(r.get_value() / 100.0, 3)))
-        return row
-
     def _entry(self, title: str, subtitle: str, key, placeholder=""):
         row = Adw.EntryRow(title=title)
         row.set_text(str(self.config.get(key) or ""))
@@ -108,8 +96,8 @@ class Preferences(Adw.PreferencesDialog):
                              0, 40, 2))
         group.add(self._spin("Window opacity", "0.5 – 1.0, needs a compositor", "opacity",
                              0.5, 1.0, 0.02, digits=2))
-        group.add(self._switch("Visual bell", "Flash the pane instead of beeping",
-                               "bell"))
+        group.add(self._combo("Bell", "Flash the pane on a bell, or nothing",
+                              ["Visual", "None"], ["visual", "none"], "bell"))
         return page
 
     def _font_changed(self, button, _param):

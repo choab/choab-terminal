@@ -22,7 +22,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from . import layouts
 
-MODES = [("Run", "run"), ("Type only", "type"), ("Skip", "skip")]
+MODES = [("Ask when opened", "ask"), ("Run", "run"), ("Type only", "type"), ("Skip", "skip")]
 
 
 def resolve(document: dict, tab_index: int, path: tuple) -> dict | None:
@@ -37,8 +37,10 @@ def resolve(document: dict, tab_index: int, path: tuple) -> dict | None:
 def resolve_root_walk(document: dict, tab_index: int, path: tuple):
     node = document["tabs"][tab_index]["layout"]
     for step in path[:-1]:
+        if not isinstance(node, dict):
+            return None, None
         node = node.get(step)
-    return node, path[-1]
+    return node, (path[-1] if path else None)
 
 
 def new_terminal(cwd: str = "~") -> dict:

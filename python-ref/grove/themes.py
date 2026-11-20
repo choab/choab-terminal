@@ -159,7 +159,14 @@ LIGHT_IDS = {theme.id for theme in _LIGHT}
 
 
 def get(theme_id: str | None) -> Theme:
-    return THEMES.get(str(theme_id or ""), SYSTEM)
+    theme = THEMES.get(str(theme_id or ""))
+    if theme is None:
+        if theme_id:
+            # a typo in config.json should not silently become Follow-desktop
+            import sys
+            print(f"grove: unknown theme {theme_id!r}, using system", file=sys.stderr)
+        return SYSTEM
+    return theme
 
 
 def names() -> list[str]:

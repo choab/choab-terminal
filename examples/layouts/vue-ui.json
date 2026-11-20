@@ -8,13 +8,13 @@
       "title": "dev",
       "layout": {
         "type": "split", "orientation": "h", "ratio": 0.6,
-        "a": {"type": "terminal", "cwd": "~/src/ui", "command": "npm run dev", "mode": "type"},
-        "b": {"type": "terminal", "cwd": "~/src/ui", "command": "npm run test:watch", "mode": "type"}
+        "a": {"type": "terminal", "cwd": "~", "command": "npm run dev", "mode": "type"},
+        "b": {"type": "terminal", "cwd": "~", "command": "npm run test:watch", "mode": "type"}
       }
     },
     {
       "title": "git",
-      "layout": {"type": "terminal", "cwd": "~/src/ui"}
+      "layout": {"type": "terminal", "cwd": "~"}
     }
   ]
 }

@@ -189,7 +189,7 @@ right from a pane card.
 
 | key | default | meaning |
 | --- | --- | --- |
-| `theme` | `dracula` | theme id from `themes.py` (20 palettes) or `system` |
+| `theme` | `dracula` | theme id from `themes.py` (21 themes) or `system` |
 | `font` | `Adwaita Mono 11` | font + size |
 | `font-scale` | `1.0` | zoom (Ctrl±, Ctrl+0) |
 | `opacity` | `1.0` | whole-window opacity (0.5 – 1.0) |
@@ -206,7 +206,7 @@ right from a pane card.
 | `show-sidebar` | `true` | |
 | `sidebar-width` | `173` | px; drag the divider or use the presets |
 | `schema` | `3` | settings-version marker for one-off migrations |
-| `sidebar-page` | `files` | `files` or `workspaces` |
+| `sidebar-page` | `files` | `files` or `layouts` |
 | `show-hidden` | `false` | dotfolders in the browser |
 | `restore-session` | `true` | reopen last session's tabs and panes |
 
@@ -237,7 +237,7 @@ equivalent. `config.json` is saved atomically; a corrupt file is set aside as
 | path | what |
 | --- | --- |
 | `~/.local/bin/grove` | launcher (`python3 -m grove`) |
-| `~/.local/share/grove/grove/` | the app: `app.py` window bootstrap, `window.py` UI + actions, `panes.py` split tree, `terminal.py` VTE, `browser.py` sidebar, `prefs.py`, `config.py`, `style.css` |
+| `~/.local/lib/grove-terminal/grove/` | the app: `app.py` window bootstrap, `window.py` UI + actions, `panes.py` split tree, `terminal.py` VTE, `browser.py` sidebar, `prefs.py`, `config.py`, `style.css` |
 | `~/.local/share/applications/io.github.aub.Grove.desktop` | launcher entry (KRunner, app menu, "open with" for folders) |
 | `~/.config/grove/config.json` | settings, workspaces, last session |
 

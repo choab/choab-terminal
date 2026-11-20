@@ -124,6 +124,13 @@ class Terminal(Vte.Terminal):
                 if self.config.get("keep-open"):
                     script += f"\nexec {shlex.quote(shell)} -i"
                 argv = [shell, "-ic", script]
+            elif self.config.get("keep-open"):
+                # fish/nushell/etc. have no -ic form: run via sh, then exec the
+                # shell so the pane stays open as a prompt after the command.
+                # Its stdin is the ptys tty, so it becomes interactive even
+                # without an -i flag on shells that do not accept one.
+                script = run_command + f"\nexec {shlex.quote(shell)}"
+                argv = ["/bin/sh", "-c", script, "grove-keep-open"]
             else:
                 argv = [shell, "-c", run_command]
         else:
@@ -193,7 +200,8 @@ class Terminal(Vte.Terminal):
             GLib.idle_add(lambda: (self._on_exit(self), False)[1])
 
     def _bell(self, *_args):
-        if self.config.get("bell") == "none":
+        # "bell" is "visual"|"none"; tolerate legacy bool False from prefs
+        if self.config.get("bell") in ("none", False):
             return
         self.add_css_class("bell")
         GLib.timeout_add(120, self._unbell)

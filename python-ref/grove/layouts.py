@@ -110,7 +110,10 @@ def default_dir() -> Path:
 
 def list_layouts() -> list[Path]:
     directory = default_dir()
-    return sorted(directory.glob("*.json")) + sorted(directory.glob("*.layout.json"))
+    seen: dict[str, Path] = {}
+    for p in sorted(directory.glob("*.json")):
+        seen.setdefault(str(p), p)
+    return sorted(seen.values())
 
 
 # -- validation ----------------------------------------------------------
@@ -132,7 +135,8 @@ def validate(document) -> list[str]:
             problems.append("window must be an object")
         else:
             for key in ("width", "height", "sidebar"):
-                if key in window and not isinstance(window[key], (int, float)):
+                if key in window and (isinstance(window[key], bool)
+                                      or not isinstance(window[key], (int, float))):
                     problems.append(f"window.{key} must be a number")
     tabs = document.get("tabs")
     if tabs is None and "layout" in document:
@@ -179,7 +183,8 @@ def _validate_node(node, where: str) -> list[str]:
         if orientation not in ("h", "v", "horizontal", "vertical"):
             problems.append(f"{where}.orientation must be h or v")
         ratio = node.get("ratio", 0.5)
-        if not isinstance(ratio, (int, float)) or not 0.05 <= float(ratio) <= 0.95:
+        if (isinstance(ratio, bool) or not isinstance(ratio, (int, float))
+                or not 0.05 <= float(ratio) <= 0.95):
             problems.append(f"{where}.ratio must be a number between 0.05 and 0.95")
         for side in ("a", "b"):
             if side not in node:
@@ -213,9 +218,6 @@ def normalise(document: dict) -> dict:
 def _normalise_node(node: dict) -> dict:
     kind = node.get("type", "terminal")
     if kind == "split":
-        for key in sorted(set(node) - SPLIT_KEYS):
-            problems.append(f"unknown key {key!r} in {where} (splits take "
-                            "orientation, ratio, a, b)")
         orientation = node.get("orientation", "h")
         return {
             "type": "split",

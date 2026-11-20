@@ -141,6 +141,9 @@ class Grove(Adw.Application):
         self._activated = False
         self._pending_cwd: str | None = None
         self._pending_workspace: str | None = None
+        self._pending_layout: str | None = None
+        self._pending_mode: str | None = None
+        self._pending_edit = False
         self._theme_provider = None
 
     def do_command_line(self, command_line):
@@ -159,15 +162,30 @@ class Grove(Adw.Application):
         index = 0
         while index < len(args):
             arg = args[index]
-            if arg in ("--workspace", "-w") and index + 1 < len(args):
+            if arg in ("--workspace", "-w"):
+                if index + 1 >= len(args):
+                    print(f"grove: {arg} needs a name", file=sys.stderr)
+                    index += 1
+                    continue
                 self._pending_workspace = args[index + 1]
                 index += 2
                 continue
-            if arg in ("--layout", "-l") and index + 1 < len(args):
+            if arg in ("--layout", "-l"):
+                if index + 1 >= len(args):
+                    print(f"grove: {arg} needs a path", file=sys.stderr)
+                    index += 1
+                    continue
                 self._pending_layout = args[index + 1]
                 index += 2
                 continue
-            if arg == "--mode" and index + 1 < len(args):
+            if arg == "--mode":
+                if index + 1 >= len(args):
+                    print("grove: --mode needs run, type or skip", file=sys.stderr)
+                    index += 1
+                    continue
+                if args[index + 1] not in ("run", "type", "skip", "ask"):
+                    print(f"grove: unknown --mode {args[index + 1]!r}"
+                          " (run, type, skip)", file=sys.stderr)
                 self._pending_mode = args[index + 1]
                 index += 2
                 continue
@@ -183,7 +201,14 @@ class Grove(Adw.Application):
                 candidate = os.path.abspath(os.path.expanduser(arg))
                 if os.path.isdir(candidate):
                     self._pending_cwd = candidate
+                else:
+                    print(f"grove: not a folder: {arg}", file=sys.stderr)
+                index += 1
+                continue
+            print(f"grove: unknown option {arg!r}", file=sys.stderr)
             index += 1
+        if self._pending_mode and not self._pending_layout:
+            print("grove: --mode without --layout is ignored", file=sys.stderr)
         self.activate()
         return 0
 

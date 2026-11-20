@@ -76,6 +76,7 @@ Type=Application
 Name=Grove
 GenericName=Terminal
 Comment=Terminals with a folder browser, pane splits, running layouts and themes
+Exec=grove %f
 Icon=utilities-terminal
 Terminal=false
 Categories=System;TerminalEmulator;
@@ -190,7 +191,7 @@ cp -a layouts/*.json %{buildroot}%{_datadir}/grove-terminal/layouts/
 * $(date '+%a %b %d %Y') Grove <grove@localhost> - $VERSION-1
 - build $VERSION
 SPEC
-    rpmbuild -bb --quiet --define "_topdir $top" "$top/SPECS/grove-terminal.spec" >/dev/null
+    rpmbuild -bb --define "_topdir $top" "$top/SPECS/grove-terminal.spec"
     cp "$top"/RPMS/noarch/*.rpm "$DIST/" 2>/dev/null || true
 fi
 

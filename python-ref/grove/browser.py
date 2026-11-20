@@ -7,7 +7,7 @@ from pathlib import Path
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .config import Config, workspace_summary
+from .config import Config
 
 
 class FileRow(GObject.Object):
@@ -145,6 +145,7 @@ class FileBrowser(Gtk.Box):
             path = str(Path.home())
         if path != self.path:
             self._history.append(self.path)
+            self._history = self._history[-50:]  # cap: never grows unbounded
         self.path = path
         self._rebuild_crumbs()
 
@@ -179,6 +180,11 @@ class FileBrowser(Gtk.Box):
             if len(rows) >= self.MAX_ENTRIES:
                 break
         rows.sort(key=lambda row: row.name.casefold())
+        if enumerator is not None:
+            try:
+                enumerator.close(None)
+            except GLib.Error:
+                pass
 
         self.store.remove_all()
         for row in rows:

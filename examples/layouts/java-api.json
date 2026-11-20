@@ -9,13 +9,13 @@
       "title": "build",
       "layout": {
         "type": "split", "orientation": "h", "ratio": 0.55,
-        "a": {"type": "terminal", "cwd": "~/src", "command": "mvn -q -DskipTests package"},
-        "b": {"type": "terminal", "cwd": "~/src", "command": "mvn quarkus:dev", "mode": "type"}
+        "a": {"type": "terminal", "cwd": "~", "command": "mvn -q -DskipTests package"},
+        "b": {"type": "terminal", "cwd": "~", "command": "mvn quarkus:dev", "mode": "type"}
       }
     },
     {
       "title": "logs",
-      "layout": {"type": "terminal", "cwd": "~/src", "command": "tail -f target/quarkus.log"}
+      "layout": {"type": "terminal", "cwd": "~", "command": "tail -f target/quarkus.log"}
     }
   ]
 }
