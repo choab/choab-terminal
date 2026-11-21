@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grove Relay — coordinated agent terminals, terminal-only · design schema</title>
+<style>
+  :root {
+    --bg: #282a36; --panel: #21222c; --header: #343641; --sidebar: #2b2d3a;
+    --fg: #f8f8f2; --muted: #6272a4; --border: #3c3f51;
+    --accent: #bd93f9; --green: #50fa7b; --red: #ff5555; --yellow: #f1fa8c;
+    --cyan: #8be9fd; --orange: #ffb86c; --pink: #ff79c6;
+    --mono: "SF Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #1b1c24; color: var(--fg); font-family: var(--sans); line-height: 1.5; }
+  .page { max-width: 1180px; margin: 0 auto; padding: 28px 20px 80px; }
+  h1 { font-size: 1.45rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 44px 0 10px; color: var(--accent); }
+  .sub { color: var(--muted); font-size: .9rem; margin-bottom: 24px; }
+  code { font-family: var(--mono); font-size: .85em; background: #1e202a; padding: 1px 5px; border-radius: 5px; }
+  pre { background: #1e202a; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: .8rem; line-height: 1.5; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .86rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .tag { display: inline-block; font-size: .72rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); vertical-align: middle; }
+  .tag.built { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+  .tag.new   { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .legend { color: var(--muted); font-size: .78rem; margin-top: 8px; }
+
+  /* ---------- the fake Grove window ---------- */
+  .window { background: var(--bg); border-radius: 10px; border: 1px solid #454a5e;
+            box-shadow: 0 12px 40px rgba(0,0,0,.5); overflow: hidden; }
+  .titlebar { background: var(--header); display: flex; align-items: stretch; height: 40px; padding: 4px 8px 0; }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 0 6px; }
+  .controls i { width: 12px; height: 12px; border-radius: 50%; display: block; opacity: .85; }
+  .controls i:nth-child(1){ background:#ff5f57 } .controls i:nth-child(2){ background:#febc2e } .controls i:nth-child(3){ background:#28c840 }
+  .tabs { display: flex; align-items: flex-end; gap: 2px; flex: 1; min-width: 0; }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 0 12px 0 14px; height: 30px;
+         border-radius: 9px 9px 0 0; color: var(--muted); font-size: .8rem; cursor: default; }
+  .tab:hover { background: rgba(248,248,242,.07); color: var(--fg); }
+  .tab.active { background: var(--bg); color: var(--fg); box-shadow: inset 1px 1px #3c3f51, inset -1px 1px #3c3f51; }
+  .tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .tab.active .dot { background: var(--yellow); box-shadow: 0 0 6px var(--yellow); animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .35 } }
+  .tabbtn { width: 28px; display: flex; align-items: center; justify-content: center; color: var(--muted); border-radius: 8px 8px 0 0; }
+  .winbtns { display: flex; gap: 6px; align-items: center; padding: 0 4px 6px; }
+  .winbtns i { width: 20px; height: 20px; border-radius: 6px; background: rgba(248,248,242,.07); }
+  .winbtns i.wide { width: 44px; }
+  .winbtns i.on { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+  .body { display: flex; height: 560px; }
+  .side { width: 168px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 10px 8px; }
+  .side .head { color: var(--muted); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; padding: 4px 8px 8px; }
+  .srow { padding: 6px 8px; border-radius: 8px; font-size: .8rem; }
+  .srow.sel { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+  .panes { flex: 1; display: grid; grid-template-rows: 1fr 1fr; grid-template-columns: 1.35fr 1fr 1fr; gap: 1px; background: var(--border); min-width: 0; }
+  .pane { background: #24262f; position: relative; min-width: 0; }
+  .pane.focused { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent); }
+  .pane .cap { position: absolute; top: 6px; left: 10px; right: 10px; font-family: var(--mono); font-size: .68rem;
+               color: var(--muted); background: rgba(33,34,44,.85); padding: 1px 7px; border-radius: 6px; z-index: 2;
+               display: flex; gap: 8px; white-space: nowrap; overflow: hidden; }
+  .cap .st { flex: none; }
+  .cap .st.working { color: var(--yellow); } .cap .st.done { color: var(--green); }
+  .cap .st.blocked { color: var(--orange); } .cap .st.ro { color: var(--cyan); }
+  .term { font-family: var(--mono); font-size: .71rem; line-height: 1.55; padding: 28px 12px 8px; color: #d8dee9; overflow: hidden; white-space: pre-wrap; }
+  .term .p { color: var(--green); } .term .c { color: var(--muted); } .term .a { color: var(--accent); }
+  .term .warn { color: var(--yellow); } .term .ok { color: var(--green); } .term .err { color: var(--red); }
+  .term .quote { color: #8a93ad; border-left: 2px solid var(--muted); padding-left: 8px; margin: 2px 0 2px 4px; display: inline-block; }
+  .cursor { display: inline-block; width: 7px; height: 13px; background: var(--cyan); vertical-align: text-bottom; animation: blink 1s steps(1) infinite; }
+  .typed { animation: typedin .25s ease-out; }
+  @keyframes typedin { from { opacity: .2 } }
+
+  .statusbar { background: var(--header); border-top: 1px solid var(--border); padding: 5px 12px; display: flex; gap: 16px; font-size: .68rem; color: var(--muted); font-family: var(--mono); }
+  .statusbar .on { color: var(--green); }
+
+  .democtl { display: flex; align-items: center; gap: 10px; margin: 14px 2px 0; }
+  .democtl .btn { flex: none; padding: 7px 18px; border-radius: 999px; border: 1px solid var(--border); background: rgba(248,248,242,.06); color: var(--fg); cursor: pointer; font-size: .78rem; }
+  .democtl .btn.ok { background: color-mix(in srgb, var(--green) 20%, transparent); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+  .democtl .btn:hover { filter: brightness(1.2); }
+  .democtl .hint { color: var(--muted); font-size: .78rem; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .seq { display: grid; grid-template-columns: 40px 1fr; gap: 0; font-size: .8rem; }
+  .seq .step { padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  .seq .n { color: var(--accent); font-family: var(--mono); }
+  .seq .who { display: inline-block; font-family: var(--mono); font-size: .7rem; padding: 0 7px; border-radius: 6px; margin-right: 6px; }
+  .seq .hu { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
+  .seq .qu { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  .seq .wo { background: color-mix(in srgb, var(--cyan) 15%, transparent); color: var(--cyan); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1>Grove Relay — coordinated agent terminals, terminal-only</h1>
+  <div class="sub">Design schema v0.2 · no board, no sidebar panel, no bus files — panes, captions and a few CLI verbs · nothing implemented yet</div>
+
+  <!-- ============ LIVE MOCKUP ============ -->
+  <div class="window">
+    <div class="titlebar">
+      <div class="controls"><i></i><i></i><i></i></div>
+      <div class="tabs">
+        <div class="tab active"><span class="dot"></span> team | queen — 3/3 green</div>
+        <div class="tab"><span class="dot" style="background:var(--muted)"></span> dev-server</div>
+        <div class="tabbtn">＋</div>
+      </div>
+      <div class="winbtns"><i class="wide on"></i><i></i><i></i></div>
+    </div>
+
+    <div class="body">
+      <div class="side">
+        <div class="head">Files</div>
+        <div class="srow sel">▸ src/auth</div>
+        <div class="srow">▸ tests</div>
+        <div class="srow">.wt/api</div>
+        <div class="srow">.wt/web</div>
+        <div class="srow">.wt/tests</div>
+      </div>
+
+      <div class="panes">
+        <div class="pane focused"><div class="cap">queen · claude-opus · write</div>
+          <div class="term" id="t-queen"><span class="p">$</span> claude <span class="c"># team coordinator — you may run grove pane/send/read/title</span>
+<span class="a">●</span> Goal: refactor <span class="warn">src/auth</span>, tests green, no behaviour change
+<span class="c">→ grove pane --id api --cwd .wt/api --cmd claude</span>
+<span class="c">→ grove pane --id web --cwd .wt/web --cmd claude</span>
+<span class="c">→ grove pane --id tests --cwd .wt/tests --cmd codex</span><span class="cursor" id="cur-q"></span></div>
+        </div>
+        <div class="pane"><div class="cap" id="cap-api" style="visibility:hidden"><span class="st ro">read-only</span><span>api · .wt/api</span><span class="st" id="st-api"></span></div>
+          <div class="term" id="t-api"></div>
+        </div>
+        <div class="pane"><div class="cap" id="cap-web" style="visibility:hidden"><span class="st ro">read-only</span><span>web · .wt/web</span><span class="st" id="st-web"></span></div>
+          <div class="term" id="t-web"></div>
+        </div>
+        <div class="pane" style="grid-column:1"><div class="cap" id="cap-tests" style="visibility:hidden"><span class="st ro">read-only</span><span>tests · .wt/tests</span><span class="st" id="st-tests"></span></div>
+          <div class="term" id="t-tests"></div>
+        </div>
+        <div class="pane" style="grid-column:2/4"><div class="cap" id="cap-wide"><span class="st working">●</span><span>web · tail — the human watches everything, types into any pane</span></div>
+          <div class="term" id="t-wide"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="statusbar">
+      <span><span class="on">●</span> 4 panes</span>
+      <span>grove pane · grove send · grove read · grove title</span>
+      <span id="sb-evts">0 relayed</span>
+      <span style="margin-left:auto">state = the scrollbacks themselves · grove-layout v1</span>
+    </div>
+  </div>
+
+  <div class="democtl">
+    <button class="btn ok" id="run">▶ Run the simulated team</button>
+    <button class="btn" id="reset">Reset</button>
+    <span class="hint">Everything the queen “knows” arrives as command output in its own pane — watch it read <code>grove read</code>.</span>
+  </div>
+
+  <!-- ============ SCHEMA PARTS ============ -->
+  <h2>1 · Layout schema — the fleet is just a Grove layout file</h2>
+<pre><code>{
+  "format": "grove-layout", "version": 1, "name": "agent-team",
+  "commands": "type",                       <span style="color:var(--muted)">← typed at each prompt, not executed</span>
+  "tabs": [{
+    "title": "team",
+    "layout": { "type": "split", "orientation": "h", "ratio": 0.42,
+      "a": { "type": "term", "id": "queen", "title": "queen",
+             "command": "claude --append-system-prompt 'Coordinator. Delegate with grove send, observe with grove read. Never edit files yourself.'" },
+      "b": { "type": "split", "orientation": "v", "ratio": 0.5,
+        "a": { "type": "term", "id": "api",   "command": "claude --permission-mode plan --append-system-prompt 'Read-only analyst. End with RESULT: … or QUESTION: … and stop.'" },
+        "b": { "type": "split", "orientation": "h", "ratio": 0.5,
+          "a": { "type": "term", "id": "web",   "command": "claude --permission-mode plan --append-system-prompt 'Read-only analyst. RESULT:/QUESTION: convention.'" },
+          "b": { "type": "term", "id": "tests", "command": "codex  --sandbox read-only --append-system-prompt 'Read-only tester. RESULT:/QUESTION: convention.'" }
+  }}}}]
+}</code></pre>
+  <div class="legend">Every piece of this file already exists in Grove (pane tree, ids, typed commands, per-terminal themes). <span class="tag built">0 new UI</span></div>
+
+  <h2>2 · The only three additions — three CLI verbs</h2>
+<pre><code>grove pane  --id api [--cwd DIR] [--cmd CMD] [--title T]     <span style="color:var(--muted)">→ new visible pane in the focused tab</span>
+grove read  &lt;id&gt; [--tail N]                                  <span style="color:var(--muted)">→ print that pane's recent output to stdout</span>
+grove title &lt;id&gt; "T2 · working"                              <span style="color:var(--muted)">→ update a pane's caption (visible fleet status)</span>
+
+<span style="color:var(--muted)">already built today:</span>
+grove send &lt;id&gt; "text"      <span style="tag built" style="color:var(--green)">exists</span>   <span style="color:var(--muted)">→ typed into that pane, Enter pressed</span>
+grove --type &lt;id&gt; "text"    <span style="color:var(--green)">exists</span>   <span style="color:var(--muted)">→ typed, no Enter</span>
+grove --layout team.json    <span style="color:var(--green)">exists</span>   <span style="color:var(--muted)">→ spawn the whole team at once</span></code></pre>
+  <div class="legend">That's the whole implementation: <b>pane</b> reuses the existing split logic, <b>read</b> copies the VTE scrollback tail to stdout, <b>title</b> sets the pane/tab caption. No daemon, no state files, no protocol — the scrollbacks <i>are</i> the state.</div>
+
+  <h2>3 · Conventions — the protocol is lines in a terminal</h2>
+  <div class="cols">
+<pre><code><span style="color:var(--muted)"># what agents print (typed prompts enforce it)</span>
+RESULT T2 done
+  diff: .wt/api/0001-middleware.patch
+  notes: 7 call-sites migrated
+
+QUESTION (tests): session store — redis or memory?
+waiting…
+
+<span style="color:var(--muted)"># what the queen runs</span>
+grove read api --tail 40        <span style="color:var(--muted)">← sees the RESULT block</span>
+grove send tests "in-memory; note redis adapter"
+grove title api "T2 · done"
+grove title tests "T4 · answered"</code></pre>
+    <div>
+      <p><b>Visibility:</b> the fleet's status is the pane captions — <span style="color:var(--cyan)">read-only</span>, task id, state — updated by <code>grove title</code>. A glance at the grid shows who's working, blocked or done.</p>
+      <p><b>Approvals:</b> no dialog, no inbox. A worker that needs a write prints <code>QUESTION</code> and stops; the queen reads it, decides or forwards, and — when it needs the human — prints the question in its own pane and waits. The human answers by <i>typing in the pane</i>. The human is in the room by default.</p>
+      <p><b>Safety:</b> workers run with their CLI's read-only mode (<code>claude --permission-mode plan</code>, <code>codex --sandbox read-only</code>) in per-agent worktrees; the queen holds write powers and applies patches itself.</p>
+    </div>
+  </div>
+
+  <h2>4 · Sequence — one coordinated task, all in panes</h2>
+  <div class="seq">
+    <div class="step"><span class="n">01</span></div><div class="step"><span class="who hu">human</span> <code>grove --layout team.json --mode type</code> → queen + 3 read-only panes, prompts typed.</div>
+    <div class="step"><span class="n">02</span></div><div class="step"><span class="who qu">queen</span> plans → <code>grove pane --id api …</code> ×3 → new panes appear live in the same tab.</div>
+    <div class="step"><span class="n">03</span></div><div class="step"><span class="who qu">queen</span> <code>grove send api "TASK T2 …"</code> → the task appears as typed keystrokes in api's pane.</div>
+    <div class="step"><span class="n">04</span></div><div class="step"><span class="who wo">api</span> works read-only in .wt/api, prints <code>RESULT T2 + diff path</code>, idles.</div>
+    <div class="step"><span class="n">05</span></div><div class="step"><span class="who qu">queen</span> <code>grove read api --tail 40</code> → the RESULT block arrives as <i>its own terminal output</i>. It never leaves the terminal.</div>
+    <div class="step"><span class="n">06</span></div><div class="step"><span class="who wo">tests</span> prints <code>QUESTION</code> → queen reads → answers via <code>grove send</code>.</div>
+    <div class="step"><span class="n">07</span></div><div class="step"><span class="who hu">human</span> write needed outside a worker's scope → the queen asks in its pane → human types <code>y</code> right there. That is the approval gate.</div>
+    <div class="step"><span class="n">08</span></div><div class="step"><span class="who qu">queen</span> applies patches, runs the test suite, <code>grove title</code> flips captions green — <code>team | queen — 3/3 green</code> in the tab.</div>
+  </div>
+
+  <h2>5 · Permissions — unchanged, still readonly-first</h2>
+  <table>
+    <tr><th>actor</th><th>read</th><th>write</th><th>drive other panes</th><th>gate</th></tr>
+    <tr><td><b>queen</b></td><td>✓</td><td>✓ in scope · asks the human outside</td><td>✓ pane/send/read/title</td><td>—</td></tr>
+    <tr><td><b>workers</b></td><td>✓ own worktree</td><td><span style="color:var(--cyan)">✗ read-only CLI mode</span></td><td>✗ (they may print, that's all)</td><td>—</td></tr>
+    <tr><td><b>human</b></td><td>—</td><td>types into any pane</td><td>—</td><td><span style="color:var(--yellow)">answers in-pane</span></td></tr>
+  </table>
+
+  <h2>6 · Prior art</h2>
+  <table>
+    <tr><th>system</th><th>idea</th><th>Grove Relay takes</th></tr>
+    <tr><td>tmux <code>send-keys</code> / <code>capture-pane</code></td><td>drive other panes by keystroke, read their screens</td><td>the whole pattern — <code>grove send</code> ≈ send-keys, <code>grove read</code> ≈ capture-pane, but keyed by stable terminal ids across workspaces (<span class="tag new">the only new part</span>)</td></tr>
+    <tr><td>claude-squad</td><td>visible fleet + git worktrees</td><td>the fleet, natively pane-based; no TUI — the grid <i>is</i> the TUI</td></tr>
+    <tr><td>Claude Code subagents</td><td>isolated context per subagent</td><td>each pane is an isolated agent session; the queen composes results via <code>read</code></td></tr>
+    <tr><td>Aider architect</td><td>planner/editor split</td><td>queen plans + applies; read-only workers analyse</td></tr>
+  </table>
+  <p><b>Why terminal-only wins here:</b> zero new UI to build or trust, the human sees every message as raw keystrokes and can interject at any moment by typing in a pane, and the whole “system” is two CLI verbs plus a layout file — inspectable with <code>cat</code>, debuggable by eye.</p>
+
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let timers = [], relayed = 0;
+function later(ms, fn){ timers.push(setTimeout(fn, ms)); }
+function type(agent, html){
+  const t = $(agent); if (!t) return;
+  t.insertAdjacentHTML("beforeend", html);
+  t.scrollTop = t.scrollHeight;
+}
+function cap(id, st, text){
+  const e = $(id); if (!e) return;
+  e.style.visibility = "visible";
+  const s = $(st); if (s) { s.textContent = "● " + text; s.className = "st " + (text.includes("done") ? "done" : text.includes("blocked") ? "blocked" : "working"); }
+}
+function relay(n){ relayed += n; $("sb-evts").textContent = relayed + " relayed"; }
+let running = false;
+function reset(){
+  timers.forEach(clearTimeout); timers = []; running = false; relayed = 0;
+  $("sb-evts").textContent = "0 relayed";
+  ["t-api","t-web","t-tests","t-wide"].forEach(id => $(id).innerHTML = "");
+  ["cap-api","cap-web","cap-tests"].forEach(id => $(id).style.visibility = "hidden");
+  $("t-queen").innerHTML = `<span class="p">$</span> claude <span class="c"># team coordinator — you may run grove pane/send/read/title</span>\n<span class="cursor" id="cur-q"></span>`;
+}
+function run(){
+  if (running) return; running = true;
+  type("t-queen", ``);
+  later(500, () => { type("t-api", `<span class="p">$</span> claude <span class="c"># read-only · .wt/api</span>\n<span class="a">●</span> waiting for input…\n`); cap("cap-api","st-api","idle"); relay(1); });
+  later(1100, () => { type("t-web", `<span class="p">$</span> claude <span class="c"># read-only · .wt/web</span>\n<span class="a">●</span> waiting for input…\n`); cap("cap-web","st-web","idle"); relay(1); });
+  later(1700, () => { type("t-tests", `<span class="p">$</span> codex <span class="c"># read-only · .wt/tests</span>\n<span class="a">●</span> waiting for input…\n`); cap("cap-tests","st-tests","idle"); relay(1); });
+  later(2400, () => {
+    type("t-queen", `<span class="c">→ grove send api "TASK T2 extract middleware; end with RESULT"</span>\n`);
+    later(300, () => type("t-api", `<span class="typed"><span class="a">●</span> TASK T2 — extract middleware, end with RESULT</span>\n<span class="c">⏳ reading src/auth (12 files)…</span>\n`));
+    cap("cap-api","st-api","T2 · working"); relay(2);
+  });
+  later(3400, () => {
+    type("t-queen", `<span class="c">→ grove title api "T2 · working"</span>\n`);
+    relay(1);
+  });
+  later(4300, () => {
+    type("t-api", `<span class="ok">RESULT T2 done</span>\n  diff: <span class="a">.wt/api/0001-middleware.patch</span>\n  notes: 7 call-sites migrated\n`);
+    cap("cap-api","st-api","T2 · done");
+  });
+  later(5000, () => {
+    type("t-queen", `<span class="c">→ grove read api --tail 6</span>\n`);
+    later(350, () => type("t-queen", `<span class="quote">RESULT T2 done</span>\n<span class="quote">  diff: .wt/api/0001-middleware.patch</span>\n<span class="quote">  notes: 7 call-sites migrated</span>\n`));
+    relay(1);
+  });
+  later(6000, () => {
+    type("t-queen", `<span class="c">→ grove send tests "TASK T4 golden-path tests"</span>\n`);
+    later(300, () => type("t-tests", `<span class="typed"><span class="a">●</span> TASK T4 — golden-path tests</span>\n`));
+    cap("cap-tests","st-tests","T4 · working"); relay(2);
+  });
+  later(6800, () => {
+    type("t-tests", `<span class="warn">QUESTION (tests): session store — redis or memory?</span>\n<span class="c">waiting…</span>\n`);
+    cap("cap-tests","st-tests","T4 · blocked");
+  });
+  later(7500, () => {
+    type("t-queen", `<span class="c">→ grove read tests --tail 8</span>\n`);
+    later(350, () => type("t-queen", `<span class="quote">QUESTION (tests): session store — redis or memory?</span>\n`));
+    later(700, () => type("t-queen", `<span class="c">→ grove send tests "in-memory; note redis adapter"</span>\n`));
+    later(1100, () => { type("t-tests", `<span class="typed"><span class="a">●</span> in-memory; note redis adapter</span>\n`); cap("cap-tests","st-tests","T4 · working"); });
+    relay(3);
+  });
+  later(8600, () => {
+    type("t-queen", `<span class="warn">⚑ applying api's patch needs your ok — write src/auth/middleware.py? [y/N]</span>\n<span class="c">waiting for the human…</span>\n<span class="cursor"></span>`);
+  });
+  later(9600, () => {
+    type("t-queen", `<span class="typed"><span class="ok">y</span></span>\n<span class="c">→ applying .wt/api/0001-middleware.patch</span>\n`);
+  });
+  later(10600, () => {
+    type("t-queen", `<span class="ok">✔ tests 14/14 green</span>\n<span class="c">→ grove title tests "T4 · done"</span>\n`);
+    cap("cap-tests","st-tests","T4 · done");
+    relay(2);
+  });
+  later(11400, () => {
+    type("t-queen", `<span class="ok">✔ team done — 3/3 green, diff ready to merge</span>\n`);
+  });
+}
+$("run").onclick = run; $("reset").onclick = reset; reset();
+</script>
+</body>
+</html>
