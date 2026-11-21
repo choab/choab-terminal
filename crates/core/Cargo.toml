@@ -1,0 +1,10 @@
+[package]
+name = "choab-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Config, themes and layout logic for Choab Terminal (no GTK)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

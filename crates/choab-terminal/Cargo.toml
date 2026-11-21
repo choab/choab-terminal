@@ -1,0 +1,20 @@
+[package]
+name = "choab-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Choab Terminal — GTK4 + libadwaita UI"
+
+[dependencies]
+choab-core = { path = "../core" }
+gtk4 = { version = "0.10", features = ["v4_10", "v4_12"] }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_7"] }
+glib = "0.21"
+gio = { version = "0.21", features = ["v2_80"] }
+pango = "0.21"
+gdk4-x11 = { version = "0.10", optional = true }
+
+alacritty_terminal = "0.25"
+vte = "0.15"
+serde = { workspace = true }
+serde_json = { workspace = true }

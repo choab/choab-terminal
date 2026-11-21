@@ -3,12 +3,6 @@
 **/*.rs.bk
 *.pdb
 
-# Python prototype
-__pycache__/
-*.py[cod]
-.python-ref-venv/
-venv/
-
 # Packaging output
 /dist
 /packaging/build
@@ -16,6 +10,7 @@ venv/
 *.flatpak
 *.dmg
 *.msi
+*.rpm
 
 # Editors / OS
 .idea/

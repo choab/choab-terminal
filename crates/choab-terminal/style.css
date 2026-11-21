@@ -1,0 +1,749 @@
+/* Grove — chrome CSS: layout and structure. Colours come from the theme
+   provider built in style.rs (higher priority), so everything here works on
+   any palette, including "Follow desktop". */
+
+/* ----------------------------------------------------------------
+   Terminal panes & optional pane header bar
+   ---------------------------------------------------------------- */
+
+.grove-terminal {
+    background-color: @view_bg_color;
+    box-shadow: none;
+}
+
+.grove-pane {
+    background-color: @view_bg_color;
+    transition: opacity 160ms ease-in-out,
+                box-shadow 160ms ease-in-out;
+}
+
+.grove-pane.framed {
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px alpha(@borders, 0.45);
+}
+
+/* a pane without the keyboard focus fades back a little */
+.grove-pane.dimmed {
+    opacity: 0.78;
+}
+
+/* hairline focus ring: one pixel, not a frame */
+.grove-pane:focus-within {
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
+}
+
+.grove-pane.framed:focus-within {
+    box-shadow: inset 0 0 0 1.5px alpha(@accent_bg_color, 0.85);
+}
+
+.grove-pane-header {
+    min-height: 24px;
+    padding: 2px 8px;
+    background-color: alpha(currentColor, 0.04);
+    border-bottom: 1px solid alpha(@borders, 0.35);
+    font-size: 0.82em;
+}
+
+.grove-pane.framed .grove-pane-header {
+    border-radius: 9px 9px 0 0;
+}
+
+.grove-pane-dot {
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: alpha(currentColor, 0.35);
+}
+
+.grove-pane:focus-within .grove-pane-dot {
+    background-color: @accent_bg_color;
+}
+
+.grove-pane-dot.working {
+    background-color: #f1fa8c;
+}
+
+.grove-pane-dot.done {
+    background-color: #50fa7b;
+}
+
+.grove-pane-dot.blocked {
+    background-color: #ffb86c;
+}
+
+.grove-pane-id {
+    font-weight: 700;
+    padding: 0 5px;
+    border-radius: 5px;
+    background-color: alpha(@accent_bg_color, 0.16);
+}
+
+.grove-pane-cwd {
+    opacity: 0.72;
+}
+
+.grove-pane-status {
+    font-weight: 600;
+    padding: 0 6px;
+    border-radius: 999px;
+    background-color: alpha(currentColor, 0.08);
+}
+
+.grove-pane-action {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    border-radius: 5px;
+    opacity: 0.45;
+    transition: opacity 100ms ease-in-out, background 100ms ease-in-out;
+}
+
+.grove-pane:hover .grove-pane-action,
+.grove-pane:focus-within .grove-pane-action {
+    opacity: 0.80;
+}
+
+.grove-pane-action:hover {
+    opacity: 1;
+    background-color: alpha(currentColor, 0.12);
+}
+
+.grove-terminal.bell {
+    animation: grove-bell 140ms ease-in-out 2;
+}
+
+@keyframes grove-bell {
+    0%   { opacity: 1; }
+    50%  { opacity: 0.55; }
+    100% { opacity: 1; }
+}
+
+.grove-paned > separator {
+    min-width: 1px;
+    min-height: 1px;
+    background-color: alpha(@borders, 0.55);
+    box-shadow: none;
+    border: none;
+}
+
+/* ----------------------------------------------------------------
+   Window: rounded corners, soft layered shadow
+   ---------------------------------------------------------------- */
+
+window.grove-window {
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px alpha(@borders, 0.55),
+                0 2px 6px alpha(black, 0.10),
+                0 8px 22px 3px alpha(black, 0.20);
+}
+
+/* flush against the screen: no rounded corners, no shadow gap */
+window.grove-window.fullscreen,
+window.grove-window.maximized {
+    border-radius: 0;
+}
+
+/* ----------------------------------------------------------------
+   Sidebar: crumbs, file list, workspaces, running layouts
+   ---------------------------------------------------------------- */
+
+nav.grove-pathbar {
+    background: none;
+}
+
+.grove-pathbar {
+    padding: 4px 4px;
+}
+
+.grove-crumb {
+    padding: 2px 8px;
+    min-height: 24px;
+    font-size: 0.88em;
+    border-radius: 999px;
+    transition: background 120ms ease-in-out;
+}
+
+.grove-crumb:hover {
+    background-color: alpha(@accent_bg_color, 0.12);
+}
+
+/* the folder you are in: quietly emphasised, not a button */
+.grove-crumb-current {
+    color: @accent_fg_color;
+    background-color: alpha(@accent_bg_color, 0.18);
+    font-weight: 700;
+}
+
+.grove-crumb-current:hover {
+    background-color: alpha(@accent_bg_color, 0.24);
+}
+
+.grove-filter-entry {
+    min-height: 28px;
+    margin: 2px 6px 4px;
+    padding: 0 8px;
+    border-radius: 8px;
+    font-size: 0.88em;
+}
+
+.grove-open-here-btn {
+    margin: 2px 6px 4px;
+    padding: 5px 10px;
+    min-height: 28px;
+    border-radius: 8px;
+    font-size: 0.86em;
+    font-weight: 600;
+    background-color: alpha(@accent_bg_color, 0.14);
+    transition: background 120ms ease-in-out;
+}
+
+.grove-open-here-btn:hover {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+.grove-section-header {
+    font-size: 0.74em;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    opacity: 0.65;
+    margin: 8px 10px 4px;
+}
+
+.grove-files {
+    background: none;
+}
+
+.grove-files row {
+    padding: 0;
+    margin: 1px 4px;
+    border-radius: 8px;
+}
+
+.grove-files row:selected {
+    background-color: alpha(@accent_bg_color, 0.20);
+}
+
+.grove-file {
+    padding: 5px 8px;
+    min-height: 30px;
+    border-radius: 8px;
+    transition: background 100ms ease-in-out;
+}
+
+.grove-files row:hover .grove-file {
+    background-color: alpha(@accent_bg_color, 0.10);
+}
+
+.grove-file image {
+    -gtk-icon-size: 16px;
+    opacity: 0.85;
+}
+
+.grove-row-action {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    opacity: 0.55;
+    transition: opacity 100ms ease-in-out;
+}
+
+.grove-files row:hover .grove-row-action,
+.grove-layouts row:hover .grove-row-action,
+.grove-workspaces row:hover .grove-row-action {
+    opacity: 1;
+}
+
+.grove-layouts row,
+.grove-workspaces row {
+    border-radius: 9px;
+    transition: background 100ms ease-in-out, box-shadow 100ms ease-in-out;
+}
+
+.grove-layouts row:selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+    box-shadow: inset 3px 0 0 @accent_bg_color;
+}
+
+.grove-workspaces button,
+.grove-workspaces menubutton > button {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+}
+
+.grove-empty {
+    margin: 28px 12px;
+}
+
+.grove-window .toolbarview > .top-bar {
+    box-shadow: none;
+}
+
+/* ----------------------------------------------------------------
+   Bottom status bar
+   ---------------------------------------------------------------- */
+
+.grove-statusbar {
+    min-height: 24px;
+    padding: 2px 10px;
+    border-top: 1px solid alpha(@borders, 0.45);
+    font-size: 0.80em;
+}
+
+.grove-status-pill {
+    min-height: 20px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.95em;
+    transition: background 100ms ease-in-out;
+}
+
+.grove-status-pill:hover {
+    background-color: alpha(currentColor, 0.10);
+}
+
+.grove-status-dot {
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: @accent_bg_color;
+}
+
+/* ----------------------------------------------------------------
+   Menus and popovers
+   ---------------------------------------------------------------- */
+
+popover.menu button {
+    min-height: 32px;
+}
+
+popover.menu > contents,
+popover.menu > contents > stack > box {
+    border-radius: 12px;
+}
+
+popover.menu > contents > stack > box {
+    padding: 5px;
+}
+
+popover.menu button,
+.menu button {
+    border-radius: 8px;
+    transition: background 100ms ease-in-out;
+}
+
+/* ----------------------------------------------------------------
+   Overlay scrollbars: thin, quiet, round
+   ---------------------------------------------------------------- */
+
+window.grove-window scrollbar {
+    background: none;
+    border: none;
+}
+
+window.grove-window scrollbar slider {
+    min-width: 6px;
+    min-height: 6px;
+    border: none;
+    border-radius: 999px;
+    background-color: alpha(currentColor, 0.28);
+    margin: 3px;
+}
+
+window.grove-window scrollbar:hover slider,
+window.grove-window scrollbar.dragging slider,
+window.grove-window scrollbar.hovering slider {
+    background-color: alpha(currentColor, 0.50);
+}
+
+/* ----------------------------------------------------------------
+   Header bar: compact, left-aligned tab strip
+   ---------------------------------------------------------------- */
+
+headerbar {
+    min-height: 0;
+    padding: 0 4px;
+}
+
+headerbar > windowhandle {
+    min-height: 0;
+}
+
+headerbar > windowhandle > box {
+    padding: 0;
+}
+
+headerbar button {
+    min-height: 30px;
+    min-width: 30px;
+    padding: 2px 5px;
+    margin: 0;
+    border-radius: 8px;
+    transition: background 120ms ease-in-out;
+}
+
+headerbar button.image-button {
+    padding: 2px;
+}
+
+headerbar windowcontrols button {
+    min-height: 24px;
+    min-width: 24px;
+    margin: 0 2px;
+    padding: 0;
+}
+
+headerbar button.grove-sidebar-toggle {
+    min-width: 38px;
+    min-height: 26px;
+    padding: 0 8px;
+    margin-right: 4px;
+}
+
+headerbar button.grove-sidebar-toggle image {
+    -gtk-icon-size: 16px;
+}
+
+headerbar button.grove-sidebar-toggle:hover {
+    background-color: alpha(currentColor, 0.10);
+}
+
+headerbar button.grove-sidebar-toggle:checked {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+windowtitle label.title {
+    min-height: 16px;
+    font-size: 0.95em;
+}
+
+windowtitle label.subtitle {
+    min-height: 0;
+    font-size: 0.8em;
+}
+
+/* ----------------------------------------------------------------
+   The tab strip: 4 styles (chrome, underline, pill, segmented)
+   ---------------------------------------------------------------- */
+
+.grove-tabstrip {
+    min-height: 0;
+    margin: 0;
+    padding: 4px 4px 0;
+}
+
+.grove-tabscroll {
+    min-height: 0;
+    margin: 0;
+}
+
+.grove-tabs {
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.grove-tab {
+    min-height: 30px;
+    min-width: 84px;
+    padding: 0 6px 0 11px;
+    margin: 0 1px;
+    border-radius: 9px 9px 0 0;
+    color: alpha(currentColor, 0.70);
+    transition: background 130ms ease-in-out,
+                color 130ms ease-in-out,
+                box-shadow 130ms ease-in-out;
+}
+
+.grove-tab:hover {
+    background-color: alpha(currentColor, 0.08);
+    color: currentColor;
+}
+
+.grove-tab.active {
+    font-weight: 600;
+}
+
+.grove-tab-dot {
+    min-width: 6px;
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: alpha(currentColor, 0.32);
+    margin-right: 3px;
+}
+
+.grove-tab.active .grove-tab-dot {
+    background-color: @accent_bg_color;
+}
+
+.grove-tab-dot.working {
+    background-color: #f1fa8c;
+}
+
+.grove-tab-dot.done {
+    background-color: #50fa7b;
+}
+
+.grove-tab-dot.blocked {
+    background-color: #ffb86c;
+}
+
+.grove-tab-badge {
+    font-size: 0.74em;
+    font-weight: 700;
+    padding: 0 5px;
+    min-height: 16px;
+    border-radius: 999px;
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+/* 1. chrome (default): attached top-rounded tab matching terminal bg */
+.grove-tabstrip.tabs-chrome .grove-tab.active {
+    background-color: @view_bg_color;
+    color: @view_fg_color;
+    box-shadow: inset 1px 1px alpha(@borders, 0.45),
+                inset -1px 1px alpha(@borders, 0.45),
+                inset 0 2px @accent_bg_color;
+}
+
+.grove-tabstrip.tabs-chrome .grove-tab.active:hover {
+    background-color: @view_bg_color;
+}
+
+/* 2. underline: flat tabs with glowing 2px bottom accent bar */
+.grove-tabstrip.tabs-underline {
+    box-shadow: inset 0 -1px alpha(@borders, 0.35);
+}
+
+.grove-tabstrip.tabs-underline .grove-tab {
+    border-radius: 8px 8px 0 0;
+}
+
+.grove-tabstrip.tabs-underline .grove-tab.active {
+    background-color: alpha(currentColor, 0.08);
+    color: currentColor;
+    box-shadow: inset 0 -2.5px @accent_bg_color;
+}
+
+/* 3. pill: floating rounded tabs with gaps */
+.grove-tabstrip.tabs-pill {
+    padding: 4px;
+    box-shadow: inset 0 -1px alpha(@borders, 0.35);
+}
+
+.grove-tabstrip.tabs-pill .grove-tab {
+    border-radius: 999px;
+    min-height: 28px;
+    margin: 0 2px;
+    padding: 0 8px 0 12px;
+}
+
+.grove-tabstrip.tabs-pill .grove-tab.active {
+    background-color: alpha(@accent_bg_color, 0.22);
+    color: currentColor;
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.55);
+}
+
+.grove-tabstrip.tabs-pill .grove-tab.active:hover {
+    background-color: alpha(@accent_bg_color, 0.26);
+}
+
+/* 4. segmented: macOS-like capsule track */
+.grove-tabstrip.tabs-segmented {
+    padding: 4px 6px;
+    box-shadow: inset 0 -1px alpha(@borders, 0.35);
+}
+
+.grove-tabstrip.tabs-segmented .grove-tabs {
+    background-color: alpha(currentColor, 0.06);
+    border-radius: 9px;
+    padding: 2px;
+}
+
+.grove-tabstrip.tabs-segmented .grove-tab {
+    border-radius: 7px;
+    min-height: 26px;
+    margin: 0 1px;
+}
+
+.grove-tabstrip.tabs-segmented .grove-tab.active {
+    background-color: @view_bg_color;
+    color: @view_fg_color;
+    box-shadow: 0 1px 3px alpha(black, 0.22),
+                inset 0 0 0 1px alpha(@borders, 0.45);
+}
+
+.grove-tab .grove-tab-title {
+    font-size: 0.88em;
+    min-height: 0;
+}
+
+.grove-tab .grove-tab-close {
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0;
+    margin: 0 0 0 2px;
+    border-radius: 999px;
+    opacity: 0;
+    transition: opacity 120ms ease-in-out, background 120ms ease-in-out;
+}
+
+.grove-tab:hover .grove-tab-close,
+.grove-tab.active .grove-tab-close {
+    opacity: 0.65;
+}
+
+.grove-tab .grove-tab-close:hover {
+    opacity: 1;
+}
+
+.grove-tab-new {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0 4px;
+    border-radius: 8px;
+}
+
+/* the sidebar header packs a toggle group and two buttons into ~170px */
+.grove-sidebar headerbar togglebutton,
+.grove-sidebar headerbar button,
+.grove-sidebar headerbar menubutton > button {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    margin: 0;
+}
+
+.grove-sidebar headerbar toggle-group > separator {
+    min-width: 1px;
+}
+
+/* ----------------------------------------------------------------
+   Visual layout editor
+   ---------------------------------------------------------------- */
+
+.grove-layout-tabs {
+    background-color: alpha(currentColor, 0.04);
+    border-right: 1px solid alpha(@borders, 0.6);
+}
+
+.grove-pane-card {
+    background-color: alpha(@accent_bg_color, 0.07);
+    border: 1px solid alpha(@borders, 0.6);
+    border-radius: 10px;
+    transition: background 120ms ease-in-out;
+}
+
+.grove-pane-card:hover {
+    background-color: alpha(@accent_bg_color, 0.11);
+}
+
+.grove-split-editor {
+    border: 1px dashed alpha(@borders, 0.75);
+    border-radius: 10px;
+    padding: 4px;
+}
+
+.grove-split-editor > separator {
+    min-width: 6px;
+    min-height: 6px;
+    background: transparent;
+}
+
+.grove-layout-editor {
+    background-color: alpha(currentColor, 0.02);
+}
+
+/* ----------------------------------------------------------------
+   Subagent Workflow Timeline & Synchronized Scroll Bar
+   ---------------------------------------------------------------- */
+
+.grove-workflow-bar {
+    min-height: 30px;
+    padding: 3px 10px;
+    border-bottom: 1px solid alpha(@borders, 0.45);
+    background-color: alpha(currentColor, 0.03);
+    font-size: 0.80em;
+}
+
+.grove-wf-title {
+    font-weight: 700;
+    font-size: 0.90em;
+    letter-spacing: 0.04em;
+    opacity: 0.75;
+    margin-right: 4px;
+}
+
+.grove-wf-agent {
+    min-height: 22px;
+    padding: 1px 8px;
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.07);
+    font-weight: 600;
+    transition: background 120ms ease-in-out, box-shadow 120ms ease-in-out;
+}
+
+.grove-wf-agent:hover {
+    background-color: alpha(currentColor, 0.13);
+}
+
+.grove-wf-agent.focused {
+    background-color: alpha(@accent_bg_color, 0.22);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.65);
+}
+
+.grove-wf-step {
+    min-height: 22px;
+    padding: 1px 9px;
+    margin: 0 2px;
+    border-radius: 999px;
+    font-weight: 600;
+    background-color: alpha(currentColor, 0.08);
+    box-shadow: inset 0 0 0 1px alpha(@borders, 0.45);
+    transition: background 120ms ease-in-out, box-shadow 120ms ease-in-out;
+}
+
+.grove-wf-step:hover {
+    background-color: alpha(currentColor, 0.14);
+}
+
+.grove-wf-step.task {
+    background-color: alpha(#bd93f9, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(#bd93f9, 0.55);
+}
+
+.grove-wf-step.working {
+    background-color: alpha(#8be9fd, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(#8be9fd, 0.55);
+}
+
+.grove-wf-step.question {
+    background-color: alpha(#ffb86c, 0.20);
+    box-shadow: inset 0 0 0 1px alpha(#ffb86c, 0.65);
+}
+
+.grove-wf-step.done {
+    background-color: alpha(#50fa7b, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(#50fa7b, 0.55);
+}
+
+.grove-wf-step.active-step {
+    box-shadow: inset 0 0 0 2px @accent_bg_color;
+    font-weight: 700;
+}
+
+.grove-wf-sync {
+    min-height: 22px;
+    padding: 1px 9px;
+    border-radius: 999px;
+    font-weight: 600;
+}
+
+.grove-wf-sync:checked {
+    background-color: alpha(@accent_bg_color, 0.24);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.65);
+}
+
