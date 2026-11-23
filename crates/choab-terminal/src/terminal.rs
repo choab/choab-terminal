@@ -27,6 +27,8 @@ use choab_core::themes::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TermAction {
+    AddSubagent,
+    PromoteToBrain,
     SplitRight,
     SplitDown,
     ClosePane,
@@ -280,6 +282,12 @@ pub(crate) struct TermState {
     created_at: std::time::Instant,
     selection: RefCell<Option<((usize, usize), (usize, usize))>>,
     drag_origin: Cell<(f64, f64)>,
+    scroll_acc: Cell<f64>,
+    scrubbing_minimap: Cell<bool>,
+    updating_scrollbar: Cell<bool>,
+    scroll_adj: gtk::Adjustment,
+    vscrollbar: gtk::Scrollbar,
+    is_subagent: Cell<bool>,
 }
 
 impl TermState {
@@ -493,6 +501,7 @@ impl TermState {
     }
 
     fn emit_user_scroll(&self) {
+        self.sync_scrollbar();
         if self.syncing_scroll.get() {
             return;
         }
@@ -537,6 +546,55 @@ impl TermState {
         if let Some(cb) = self.on_scroll_sync.borrow().clone() {
             cb(matched_step, matched_ts, false);
         }
+    }
+
+    fn sync_scrollbar(&self) {
+        if self.updating_scrollbar.get() {
+            return;
+        }
+        let Some(term) = self.term.try_lock_unfair() else {
+            return;
+        };
+        let hist = term.grid().history_size() as f64;
+        let offset = term.grid().display_offset() as f64;
+        let rows = (self.last_size.get().1.max(1)) as f64;
+        drop(term);
+
+        self.updating_scrollbar.set(true);
+        let upper = (hist + rows).max(rows);
+        let val = (hist - offset).clamp(0.0, hist);
+        self.scroll_adj.configure(
+            val,
+            0.0,
+            upper,
+            1.0,
+            (rows * 0.5).max(1.0),
+            rows,
+        );
+        self.vscrollbar.set_visible(hist > 0.0);
+        self.updating_scrollbar.set(false);
+    }
+
+    fn scrub_to_y(&self, y: f64, height: f64) {
+        if height <= 1.0 {
+            return;
+        }
+        let frac = (y / height).clamp(0.0, 1.0);
+        {
+            let mut term = self.term.lock_unfair();
+            let hist = term.grid().history_size() as i32;
+            if hist <= 0 {
+                return;
+            }
+            let cur_offset = term.grid().display_offset() as i32;
+            let desired_top = ((hist as f64) * frac).round() as i32;
+            let desired_offset = (hist - desired_top).clamp(0, hist);
+            let delta = desired_offset - cur_offset;
+            if delta != 0 {
+                term.scroll_display(Scroll::Delta(delta));
+            }
+        }
+        self.emit_user_scroll();
     }
 }
 
@@ -722,6 +780,10 @@ pub struct TerminalWidget {
     pub area: TerminalArea,
     pub pane_box: gtk::Box,
     pub pane_header: gtk::Box,
+    pub term_body: gtk::Box,
+    collapse_btn: gtk::Button,
+    height_btn: gtk::Button,
+    promote_btn: gtk::Button,
     pane_dot: gtk::Box,
     pane_id_label: gtk::Label,
     pane_cwd_label: gtk::Label,
@@ -733,6 +795,9 @@ pub struct TerminalWidget {
     pub theme: RefCell<String>,
     pub status_caption: RefCell<String>,
     pub child_pid: Cell<Option<u32>>,
+    pub is_subagent: Cell<bool>,
+    pub collapsed: Cell<bool>,
+    pub card_height: Cell<i32>,
     state: Rc<TermState>,
 }
 
@@ -802,8 +867,19 @@ impl TerminalWidget {
         pane_status_label.set_visible(false);
         pane_header.append(&pane_status_label);
 
+        let scroll_adj = gtk::Adjustment::new(0.0, 0.0, 24.0, 1.0, 12.0, 24.0);
+        let vscrollbar = gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&scroll_adj));
+        vscrollbar.add_css_class("grove-term-scrollbar");
+        vscrollbar.set_visible(false);
+
+        let term_body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        term_body.set_hexpand(true);
+        term_body.set_vexpand(true);
+        term_body.append(&area);
+        term_body.append(&vscrollbar);
+
         pane_box.append(&pane_header);
-        pane_box.append(&area);
+        pane_box.append(&term_body);
 
         let ctx = area.pango_context();
         let (family, size) = split_font(font);
@@ -858,20 +934,80 @@ impl TerminalWidget {
             created_at: std::time::Instant::now(),
             selection: RefCell::new(None),
             drag_origin: Cell::new((0.0, 0.0)),
+            scroll_acc: Cell::new(0.0),
+            scrubbing_minimap: Cell::new(false),
+            updating_scrollbar: Cell::new(false),
+            scroll_adj: scroll_adj.clone(),
+            vscrollbar: vscrollbar.clone(),
+            is_subagent: Cell::new(false),
         });
         area.set_state(state.clone());
+
+        // Wire scrollbar drag -> terminal scrollback offset
+        {
+            let st = state.clone();
+            let weak_a = area.downgrade();
+            scroll_adj.connect_value_changed(move |adj| {
+                if st.updating_scrollbar.get() {
+                    return;
+                }
+                {
+                    let mut term = st.term.lock_unfair();
+                    let hist = term.grid().history_size() as i32;
+                    let cur_offset = term.grid().display_offset() as i32;
+                    let desired_offset = (hist - (adj.value().round() as i32)).clamp(0, hist);
+                    let delta = desired_offset - cur_offset;
+                    if delta != 0 {
+                        term.scroll_display(Scroll::Delta(delta));
+                    }
+                }
+                if let Some(a) = weak_a.upgrade() {
+                    a.queue_draw();
+                }
+                st.emit_user_scroll();
+            });
+        }
+
+        // Sub-agent specific header controls: Collapse, Height cycle, Promote to Brain
+        let collapse_btn = gtk::Button::from_icon_name("pan-down-symbolic");
+        collapse_btn.add_css_class("flat");
+        collapse_btn.add_css_class("grove-pane-action");
+        collapse_btn.set_valign(gtk::Align::Center);
+        collapse_btn.set_tooltip_text(Some("Collapse / Expand this sub-agent card"));
+        collapse_btn.set_visible(false);
+        pane_header.append(&collapse_btn);
+
+        let height_btn = gtk::Button::from_icon_name("view-fullscreen-symbolic");
+        height_btn.add_css_class("flat");
+        height_btn.add_css_class("grove-pane-action");
+        height_btn.set_valign(gtk::Align::Center);
+        height_btn.set_tooltip_text(Some("Cycle sub-agent card height (Compact / Normal / Tall)"));
+        height_btn.set_visible(false);
+        pane_header.append(&height_btn);
+
+        let promote_btn = gtk::Button::from_icon_name("go-first-symbolic");
+        promote_btn.add_css_class("flat");
+        promote_btn.add_css_class("grove-pane-action");
+        promote_btn.set_valign(gtk::Align::Center);
+        promote_btn.set_tooltip_text(Some("Swap this sub-agent into the main Brain panel"));
+        promote_btn.set_visible(false);
+        {
+            let st = state.clone();
+            promote_btn.connect_clicked(move |_| {
+                let cb = st.on_action.borrow().clone();
+                if let Some(cb) = cb {
+                    cb(TermAction::PromoteToBrain);
+                }
+            });
+        }
+        pane_header.append(&promote_btn);
 
         // Wire pane header action buttons
         for (icon, tooltip, action) in [
             (
-                "object-flip-horizontal-symbolic",
-                "Split Right (Ctrl+Shift+D)",
-                TermAction::SplitRight,
-            ),
-            (
-                "object-flip-vertical-symbolic",
-                "Split Down (Ctrl+Shift+E)",
-                TermAction::SplitDown,
+                "list-add-symbolic",
+                "Add a new Sub-Agent to the scrollable panel (Ctrl+Shift+D)",
+                TermAction::AddSubagent,
             ),
             (
                 "document-edit-symbolic",
@@ -983,6 +1119,10 @@ impl TerminalWidget {
             area: area.clone(),
             pane_box,
             pane_header,
+            term_body,
+            collapse_btn: collapse_btn.clone(),
+            height_btn: height_btn.clone(),
+            promote_btn,
             pane_dot,
             pane_id_label,
             pane_cwd_label,
@@ -994,8 +1134,47 @@ impl TerminalWidget {
             theme: RefCell::new(String::new()),
             status_caption: RefCell::new(String::new()),
             child_pid: Cell::new(child_pid),
+            is_subagent: Cell::new(false),
+            collapsed: Cell::new(false),
+            card_height: Cell::new(280),
             state: state.clone(),
         });
+
+        // Wire sub-agent card collapse/expand and height cycle buttons
+        {
+            let weak_w = Rc::downgrade(&widget);
+            collapse_btn.connect_clicked(move |btn| {
+                let Some(w) = weak_w.upgrade() else { return };
+                let next = !w.collapsed.get();
+                w.collapsed.set(next);
+                w.term_body.set_visible(!next);
+                btn.set_icon_name(if next {
+                    "pan-end-symbolic"
+                } else {
+                    "pan-down-symbolic"
+                });
+                w.pane_box
+                    .set_height_request(if next { 32 } else { w.card_height.get() });
+            });
+        }
+        {
+            let weak_w = Rc::downgrade(&widget);
+            height_btn.connect_clicked(move |_| {
+                let Some(w) = weak_w.upgrade() else { return };
+                let cur = w.card_height.get();
+                let next = if cur < 240 {
+                    290
+                } else if cur < 360 {
+                    440
+                } else {
+                    210
+                };
+                w.card_height.set(next);
+                if !w.collapsed.get() && w.is_subagent.get() {
+                    w.pane_box.set_height_request(next);
+                }
+            });
+        }
 
         // Write initial mirror file immediately so CLI / extension pane discovery
         // (`$XDG_RUNTIME_DIR/choab-terminal/<id>.txt`) sees the pane right away.
@@ -1066,6 +1245,7 @@ impl TerminalWidget {
                         }
                     }
                     area.queue_draw();
+                    state.sync_scrollbar();
                     if last_mirror.elapsed() >= std::time::Duration::from_millis(80) {
                         last_mirror = std::time::Instant::now();
                         w.refresh_header_labels();
@@ -1159,7 +1339,14 @@ impl TerminalWidget {
 
     pub fn refresh_header_labels(&self) {
         let id = self.id.borrow().clone();
-        self.pane_id_label.set_text(if id.is_empty() { "term" } else { &id });
+        let display_id = if id.is_empty() {
+            "term".to_string()
+        } else if !self.is_subagent.get() {
+            format!("👑 {id}")
+        } else {
+            id
+        };
+        self.pane_id_label.set_text(&display_id);
         let cwd = self.current_cwd();
         self.pane_cwd_label.set_text(&pretty_path(&cwd));
 
@@ -1183,6 +1370,32 @@ impl TerminalWidget {
         }
     }
 
+    pub fn set_subagent_role(&self, is_subagent: bool, default_height: i32) {
+        self.is_subagent.set(is_subagent);
+        self.state.is_subagent.set(is_subagent);
+        self.collapse_btn.set_visible(is_subagent);
+        self.height_btn.set_visible(is_subagent);
+        self.promote_btn.set_visible(is_subagent);
+        if is_subagent {
+            if default_height > 100 {
+                self.card_height.set(default_height);
+            }
+            self.pane_box.set_vexpand(false);
+            let h = if self.collapsed.get() {
+                32
+            } else {
+                self.card_height.get()
+            };
+            self.pane_box.set_height_request(h);
+        } else {
+            self.collapsed.set(false);
+            self.term_body.set_visible(true);
+            self.pane_box.set_vexpand(true);
+            self.pane_box.set_height_request(-1);
+        }
+        self.refresh_header_labels();
+    }
+
     pub fn update_pane_chrome(&self, is_split: bool, header_mode: &str, pane_gap: i32) {
         let id = self.id.borrow().clone();
         let custom_id = !id.is_empty()
@@ -1190,17 +1403,21 @@ impl TerminalWidget {
         let has_status = !self.status_caption.borrow().is_empty();
         let show_header = match header_mode {
             "always" => true,
-            "never" => false,
-            _ => is_split || custom_id || has_status,
+            "never" => self.is_subagent.get(),
+            _ => is_split || self.is_subagent.get() || custom_id || has_status,
         };
         self.pane_header.set_visible(show_header);
 
-        let gap = if is_split { pane_gap.clamp(0, 16) } else { 0 };
+        let gap = if is_split && !self.is_subagent.get() {
+            pane_gap.clamp(0, 16)
+        } else {
+            0
+        };
         self.pane_box.set_margin_top(gap);
         self.pane_box.set_margin_bottom(gap);
         self.pane_box.set_margin_start(gap);
         self.pane_box.set_margin_end(gap);
-        if gap > 0 {
+        if gap > 0 || self.is_subagent.get() {
             self.pane_box.add_css_class("framed");
         } else {
             self.pane_box.remove_css_class("framed");
@@ -1456,6 +1673,7 @@ impl TerminalWidget {
             }
         }
         self.state.syncing_scroll.set(false);
+        self.state.sync_scrollbar();
         self.area.queue_draw();
         true
     }
@@ -1484,6 +1702,7 @@ impl TerminalWidget {
             }
         }
         self.state.syncing_scroll.set(false);
+        self.state.sync_scrollbar();
         self.area.queue_draw();
     }
 
@@ -1492,6 +1711,7 @@ impl TerminalWidget {
         *self.state.active_sync_step.borrow_mut() = None;
         self.state.term.lock().scroll_display(Scroll::Bottom);
         self.state.syncing_scroll.set(false);
+        self.state.sync_scrollbar();
         self.area.queue_draw();
     }
 
@@ -2230,20 +2450,40 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                     } else {
                         b"\x1b[C".to_vec()
                     }),
-                    "Up" => Some(if ctrl {
-                        b"\x1b[1;5A".to_vec()
-                    } else if app_cursor {
-                        b"\x1bOA".to_vec()
-                    } else {
-                        b"\x1b[A".to_vec()
-                    }),
-                    "Down" => Some(if ctrl {
-                        b"\x1b[1;5B".to_vec()
-                    } else if app_cursor {
-                        b"\x1bOB".to_vec()
-                    } else {
-                        b"\x1b[B".to_vec()
-                    }),
+                    "Up" => {
+                        if shift {
+                            state.term.lock_unfair().scroll_display(Scroll::Delta(3));
+                            if let Some(w) = weak_widget.upgrade() {
+                                w.area.queue_draw();
+                            }
+                            state.emit_user_scroll();
+                            return glib::Propagation::Stop;
+                        }
+                        Some(if ctrl {
+                            b"\x1b[1;5A".to_vec()
+                        } else if app_cursor {
+                            b"\x1bOA".to_vec()
+                        } else {
+                            b"\x1b[A".to_vec()
+                        })
+                    }
+                    "Down" => {
+                        if shift {
+                            state.term.lock_unfair().scroll_display(Scroll::Delta(-3));
+                            if let Some(w) = weak_widget.upgrade() {
+                                w.area.queue_draw();
+                            }
+                            state.emit_user_scroll();
+                            return glib::Propagation::Stop;
+                        }
+                        Some(if ctrl {
+                            b"\x1b[1;5B".to_vec()
+                        } else if app_cursor {
+                            b"\x1bOB".to_vec()
+                        } else {
+                            b"\x1b[B".to_vec()
+                        })
+                    }
                     "F1" => Some(b"\x1bOP".to_vec()),
                     "F2" => Some(b"\x1bOQ".to_vec()),
                     "F3" => Some(b"\x1bOR".to_vec()),
@@ -2303,21 +2543,102 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
     }
     area.add_controller(controller);
 
-    // wheel scrolling
+    // Smooth touchpad & mouse wheel scrolling (supports scrollback + TUI alt-screen + outer sub-agents scroller)
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let state = state.clone();
         let weak_area = area.downgrade();
-        scroll.connect_scroll(move |_gesture, _dx, dy| -> glib::Propagation {
-            let lines = (dy * 3.0).round() as i32;
-            if lines != 0 {
-                state.term.lock().scroll_display(Scroll::Delta(-lines));
-                if let Some(a) = weak_area.upgrade() {
-                    a.queue_draw();
-                }
-                state.emit_user_scroll();
+        scroll.connect_scroll(move |ctrl, _dx, dy| -> glib::Propagation {
+            let Some(area) = weak_area.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let mods = ctrl.current_event_state();
+            let alt_or_ctrl = mods
+                .intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::CONTROL_MASK);
+
+            // If inside the scrollable sub-agents panel and user holds Alt/Ctrl, or
+            // the sub-agent pane is not focused, let the outer sub-agents panel scroll!
+            if state.is_subagent.get() && (alt_or_ctrl || !area.has_focus()) {
+                return glib::Propagation::Proceed;
             }
-            glib::Propagation::Proceed
+
+            // Accumulate fractional touchpad deltas so smooth scrolling never rounds to 0
+            let acc = state.scroll_acc.get() + dy * 3.0;
+            let lines = acc.trunc() as i32;
+            state.scroll_acc.set(acc - (lines as f64));
+            if lines == 0 {
+                return glib::Propagation::Stop;
+            }
+
+            let (mode, hist, before_offset) = {
+                let term = state.term.lock_unfair();
+                (
+                    *term.mode(),
+                    term.grid().history_size() as i32,
+                    term.grid().display_offset() as i32,
+                )
+            };
+
+            // If a TUI app (like pi, less, vim, htop) is in alternate screen with 0 scrollback
+            if mode.contains(TermMode::ALT_SCREEN) && hist == 0 {
+                if mode.intersects(TermMode::MOUSE_MODE) {
+                    // SGR mouse wheel (64 = up, 65 = down)
+                    let code = if lines < 0 { 64 } else { 65 };
+                    let count = lines.unsigned_abs().min(6);
+                    let mut seq = Vec::new();
+                    for _ in 0..count {
+                        seq.extend_from_slice(format!("\x1b[<{code};1;1M").as_bytes());
+                    }
+                    state.write(seq);
+                } else {
+                    // Alternate screen without mouse reporting: send Up/Down arrow keys
+                    let key = if lines < 0 {
+                        if mode.contains(TermMode::APP_CURSOR) {
+                            &b"\x1bOA"[..]
+                        } else {
+                            &b"\x1b[A"[..]
+                        }
+                    } else if mode.contains(TermMode::APP_CURSOR) {
+                        &b"\x1bOB"[..]
+                    } else {
+                        &b"\x1b[B"[..]
+                    };
+                    let count = lines.unsigned_abs().min(6);
+                    let mut seq = Vec::new();
+                    for _ in 0..count {
+                        seq.extend_from_slice(key);
+                    }
+                    state.write(seq);
+                }
+                return glib::Propagation::Stop;
+            }
+
+            // Normal scrollback buffer
+            if hist <= 0 {
+                return if state.is_subagent.get() {
+                    glib::Propagation::Proceed
+                } else {
+                    glib::Propagation::Stop
+                };
+            }
+
+            let after_offset = {
+                let mut term = state.term.lock_unfair();
+                term.scroll_display(Scroll::Delta(-lines));
+                term.grid().display_offset() as i32
+            };
+
+            if after_offset != before_offset {
+                area.queue_draw();
+                state.emit_user_scroll();
+                glib::Propagation::Stop
+            } else if state.is_subagent.get() {
+                // Reached top or bottom of this sub-agent's scrollback: let the
+                // outer sub-agents panel continue scrolling!
+                glib::Propagation::Proceed
+            } else {
+                glib::Propagation::Stop
+            }
         });
     }
     area.add_controller(scroll);
@@ -2334,9 +2655,16 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let weak_area = area.downgrade();
         drag.connect_drag_begin(move |_g, x, y| {
             state.drag_origin.set((x, y));
-            *state.selection.borrow_mut() = None;
             if let Some(a) = weak_area.upgrade() {
                 a.grab_focus();
+                // Clicking within the rightmost 14px scrubs the scrollback minimap track!
+                if x >= (a.width() as f64 - 14.0).max(20.0) {
+                    state.scrubbing_minimap.set(true);
+                    state.scrub_to_y(y, a.height() as f64);
+                } else {
+                    state.scrubbing_minimap.set(false);
+                    *state.selection.borrow_mut() = None;
+                }
                 a.queue_draw();
             }
         });
@@ -2345,16 +2673,29 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let state = state.clone();
         let weak_area = area.downgrade();
         drag.connect_drag_update(move |_g, dx, dy| {
+            let (ox, oy) = state.drag_origin.get();
+            if state.scrubbing_minimap.get() {
+                if let Some(a) = weak_area.upgrade() {
+                    state.scrub_to_y(oy + dy, a.height() as f64);
+                    a.queue_draw();
+                }
+                return;
+            }
             if dx.hypot(dy) < 3.0 {
                 return;
             }
-            let (ox, oy) = state.drag_origin.get();
             let start = state.pixel_to_cell(ox, oy);
             let end = state.pixel_to_cell(ox + dx, oy + dy);
             *state.selection.borrow_mut() = Some((start, end));
             if let Some(a) = weak_area.upgrade() {
                 a.queue_draw();
             }
+        });
+    }
+    {
+        let state = state.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            state.scrubbing_minimap.set(false);
         });
     }
     area.add_controller(drag);
@@ -2432,14 +2773,14 @@ fn show_context_menu(widget: &Rc<TerminalWidget>, x: f64, y: f64) {
 
     for (label, icon, action) in [
         (
-            "Split Right",
-            "object-flip-horizontal-symbolic",
-            TermAction::SplitRight,
+            "Add Sub-Agent Pane",
+            "list-add-symbolic",
+            TermAction::AddSubagent,
         ),
         (
-            "Split Down",
-            "object-flip-vertical-symbolic",
-            TermAction::SplitDown,
+            "Promote to Brain Panel",
+            "go-first-symbolic",
+            TermAction::PromoteToBrain,
         ),
         ("Close Pane", "window-close-symbolic", TermAction::ClosePane),
         (

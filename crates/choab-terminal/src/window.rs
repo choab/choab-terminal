@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::browser::{FileBrowser, LayoutSummary, RecentLayoutSummary, RunningLayoutList};
 use crate::editor::show_layout_editor;
-use crate::panes::{build_tree, schedule_paned_ratio, serialize_tree, Spawner};
+use crate::panes::{serialize_tab_terms, spawn_tab_terminals, Spawner};
 use crate::prefs::show_preferences;
 use crate::tabstrip::{Tab, TabStrip};
 use crate::terminal::{pretty_path, MarkerKind, TermAction, TerminalWidget};
@@ -379,7 +379,7 @@ impl Window {
         wf_demo_btn.add_css_class("flat");
         wf_demo_btn.add_css_class("grove-wf-step");
         wf_demo_btn.set_tooltip_text(Some(
-            "Spawn a 4-pane subagent team (queen + api + web + tests) with synchronized scrollback checkpoints",
+            "Spawn a 4-pane subagent team (main + api + web + tests) with synchronized scrollback checkpoints",
         ));
         workflow_bar.append(&wf_demo_btn);
 
@@ -1421,8 +1421,10 @@ impl Window {
                 };
                 w.on_terminal_focused(&t);
                 match action {
-                    TermAction::SplitRight => w.split(gtk::Orientation::Horizontal),
-                    TermAction::SplitDown => w.split(gtk::Orientation::Vertical),
+                    TermAction::AddSubagent | TermAction::SplitRight | TermAction::SplitDown => {
+                        w.split(gtk::Orientation::Horizontal);
+                    }
+                    TermAction::PromoteToBrain => w.promote_to_brain(&t),
                     TermAction::ClosePane => w.close_specific_terminal(&t),
                     TermAction::EditMeta => w.edit_terminal_meta(&t),
                 }
@@ -1773,17 +1775,17 @@ impl Window {
         }
     }
 
-    /// Spawn a live 4-pane subagent team (`queen`, `api`, `web`, `tests`) and
+    /// Spawn a live 4-pane subagent team (`main`, `api`, `web`, `tests`) and
     /// populate a multi-stage coordinated workflow with synchronized scrollback
     /// checkpoints so the user can test synchronized scrolling and timeline pills.
     pub fn launch_demo_subagent_workflow(self: &Rc<Self>) {
         // Ensure unique IDs if demo was already run
-        let prefix = if self.find_terminal("queen").is_some() {
-            format!("q{}_", self.next_layout_id.get())
+        let prefix = if self.find_terminal("main").is_some() {
+            format!("m{}_", self.next_layout_id.get())
         } else {
             String::new()
         };
-        let q_id = format!("{prefix}queen");
+        let q_id = format!("{prefix}main");
         let a_id = format!("{prefix}api");
         let w_id = format!("{prefix}web");
         let t_id = format!("{prefix}tests");
@@ -1802,7 +1804,7 @@ impl Window {
                     "a": {
                         "type": "terminal",
                         "id": q_id,
-                        "title": "coordinator · write",
+                        "title": "principal · write",
                         "cwd": "~"
                     },
                     "b": {
@@ -1840,7 +1842,7 @@ impl Window {
         self.load_document_with(&doc, Some("skip"), Some("agent-team"), None);
 
         // Feed multi-stage subagent workflow output into the 4 panes with spacer
-        // lines so scrolling back in `queen` synchronously scrolls `api`, `web`,
+        // lines so scrolling back in `main` synchronously scrolls `api`, `web`,
         // and `tests` to the exact same workflow step!
         let weak = WindowWeak::from(self);
         glib::timeout_add_local_once(std::time::Duration::from_millis(550), move || {
@@ -1893,7 +1895,7 @@ impl Window {
                 "RESULT: 14/14 passing",
             ));
 
-            q.set_status_caption("coordinator · 3/3 green");
+            q.set_status_caption("principal · 3/3 green");
             a.set_status_caption("T2 · done");
             w.set_status_caption("T2 · done");
             t.set_status_caption("T4 · done");
@@ -1914,19 +1916,12 @@ impl Window {
         cwd: Option<PathBuf>,
     ) {
         let term = self.spawn_one(cwd);
-        self.add_tab_into(
-            layout,
-            term.pane_box.clone().upcast(),
-            vec![term],
-            None,
-            true,
-        );
+        self.add_tab_into(layout, vec![term], None, true);
     }
 
     fn add_tab_into(
         self: &Rc<Self>,
         layout: &Rc<RunningLayout>,
-        root: gtk::Widget,
         terms: Vec<Rc<TerminalWidget>>,
         fixed_title: Option<String>,
         select: bool,
@@ -1934,29 +1929,26 @@ impl Window {
         let tab_id = self.next_tab_id.get();
         self.next_tab_id.set(tab_id + 1);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.add_css_class("grove-tab-page");
-        content.set_hexpand(true);
-        content.set_vexpand(true);
-        content.append(&root);
-
         let initial_title = fixed_title
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Terminal".to_string());
 
-        let tab = Tab {
-            id: tab_id,
-            title: RefCell::new(initial_title),
-            fixed_title: RefCell::new(fixed_title.filter(|s| !s.is_empty())),
-            tooltip: RefCell::new(String::new()),
-            content: content.clone(),
-            terms: RefCell::new(terms.clone()),
-            focused: Cell::new(0),
-        };
+        let weak_win = WindowWeak::from(self);
+        let tab = Tab::new(
+            tab_id,
+            initial_title,
+            fixed_title.filter(|s| !s.is_empty()),
+            terms.clone(),
+            Rc::new(move || {
+                if let Some(w) = weak_win.upgrade() {
+                    w.split(gtk::Orientation::Horizontal);
+                }
+            }),
+        );
         layout
             .stack
-            .add_named(&content, Some(&format!("tab-{tab_id}")));
+            .add_named(&tab.content, Some(&format!("tab-{tab_id}")));
         layout.tabs.borrow_mut().push(tab);
 
         let index = layout.tabs.borrow().len() - 1;
@@ -2304,29 +2296,29 @@ impl Window {
             }
             term.update_pane_chrome(multi, &header_mode, pane_gap);
         }
+        drop(terms);
+        tab.refresh_subagents_header();
     }
 
-    // -- panes -----------------------------------------------------------
+    // -- panes (Brain + Scrollable Sub-Agents Panel) ---------------------
     pub fn split(self: &Rc<Self>, orientation: gtk::Orientation) {
         self.split_with_node(orientation, None);
     }
 
+    /// Add a new Sub-Agent terminal into the tab's right-side scrollable
+    /// Sub-Agents panel (`[Brain] | [Sub-Agents 1..30+]`).
     pub fn split_with_node(
         self: &Rc<Self>,
-        orientation: gtk::Orientation,
+        _orientation: gtk::Orientation,
         custom_node: Option<Value>,
     ) -> Option<Rc<TerminalWidget>> {
         let layout = self.active_layout()?;
         let index = layout.strip.selected();
-        let (pane, cwd, container) = {
+        let cwd = {
             let tabs = layout.tabs.borrow();
             let tab = tabs.get(index)?;
             let term = tab.focused_term()?;
-            (
-                term.pane_box.clone(),
-                term.current_cwd(),
-                tab.content.clone(),
-            )
+            term.current_cwd()
         };
 
         let new_term = match custom_node {
@@ -2337,67 +2329,21 @@ impl Window {
             }
             None => self.spawn_one(Some(cwd)),
         };
-        let new_pane = new_term.pane_box.clone();
 
-        let slot = pane.parent().map(|parent| {
-            if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
-                let is_start = paned.start_child().as_ref() == Some(pane.upcast_ref());
-                if is_start {
-                    paned.set_start_child(None::<&gtk::Widget>);
-                } else {
-                    paned.set_end_child(None::<&gtk::Widget>);
-                }
-                Slot::Paned(parent.clone(), is_start)
-            } else {
-                if let Some(box_) = parent.downcast_ref::<gtk::Box>() {
-                    box_.remove(&pane);
-                }
-                Slot::Box(parent.clone())
-            }
-        });
-
-        let paned = gtk::Paned::builder()
-            .orientation(orientation)
-            .wide_handle(false)
-            .hexpand(true)
-            .vexpand(true)
-            .resize_start_child(true)
-            .resize_end_child(true)
-            .shrink_start_child(false)
-            .shrink_end_child(false)
-            .build();
-        paned.add_css_class("grove-paned");
-        paned.set_start_child(Some(&pane));
-        paned.set_end_child(Some(&new_pane));
-
-        match slot {
-            Some(Slot::Paned(parent, true)) => {
-                parent
-                    .downcast::<gtk::Paned>()
-                    .unwrap()
-                    .set_start_child(Some(&paned));
-            }
-            Some(Slot::Paned(parent, false)) => {
-                parent
-                    .downcast::<gtk::Paned>()
-                    .unwrap()
-                    .set_end_child(Some(&paned));
-            }
-            Some(Slot::Box(parent)) => {
-                parent.downcast::<gtk::Box>().unwrap().append(&paned);
-            }
-            None => container.append(&paned),
-        }
-
-        schedule_paned_ratio(&paned, 0.5);
-
-        {
+        let new_idx = {
             let tabs = layout.tabs.borrow();
             let tab = &tabs[index];
-            let mut terms = tab.terms.borrow_mut();
-            terms.push(new_term.clone());
-            tab.focused.set(terms.len() - 1);
-        }
+            let next_i = {
+                let mut terms = tab.terms.borrow_mut();
+                terms.push(new_term.clone());
+                terms.len() - 1
+            };
+            tab.focused.set(next_i);
+            tab.rearrange_panes();
+            tab.scroll_subagent_into_view(next_i);
+            next_i
+        };
+        let _ = new_idx;
         self.apply_pane_chrome_for_tab(&layout, index);
         layout.strip.rebuild();
         new_term.area.grab_focus();
@@ -2407,6 +2353,40 @@ impl Window {
         self.update_statusbar();
         self.update_workflow_bar();
         Some(new_term)
+    }
+
+    /// Swap a sub-agent into `terms[0]` (the left-hand Brain panel).
+    pub fn promote_to_brain(self: &Rc<Self>, term: &Rc<TerminalWidget>) {
+        let ptr = Rc::as_ptr(term);
+        let Some(layout) = self.active_layout() else {
+            return;
+        };
+        let index = layout.strip.selected();
+        let swapped = {
+            let tabs = layout.tabs.borrow();
+            let Some(tab) = tabs.get(index) else { return };
+            let pos = tab
+                .terms
+                .borrow()
+                .iter()
+                .position(|t| Rc::as_ptr(t) == ptr);
+            if let Some(pos) = pos.filter(|&p| p > 0) {
+                tab.terms.borrow_mut().swap(0, pos);
+                tab.focused.set(0);
+                tab.rearrange_panes();
+                true
+            } else {
+                false
+            }
+        };
+        if swapped {
+            self.apply_pane_chrome_for_tab(&layout, index);
+            term.area.grab_focus();
+            self.record_layout_in_history(&layout);
+            self.save_session();
+            self.update_statusbar();
+            self.update_workflow_bar();
+        }
     }
 
     pub fn close_focused_pane(self: &Rc<Self>) {
@@ -2460,63 +2440,31 @@ impl Window {
             return;
         }
 
-        let pane = term.pane_box.clone();
-        let dead_parent = pane.parent();
-        let sibling = dead_parent.as_ref().and_then(|parent| {
-            if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
-                let is_start = paned.start_child().as_ref() == Some(pane.upcast_ref());
-                let sib = if is_start {
-                    paned.end_child()
-                } else {
-                    paned.start_child()
-                };
-                paned.set_start_child(None::<&gtk::Widget>);
-                paned.set_end_child(None::<&gtk::Widget>);
-                sib
-            } else {
-                if let Some(box_) = parent.downcast_ref::<gtk::Box>() {
-                    box_.remove(&pane);
-                }
-                None
-            }
-        });
-
         let tid = term.id();
         self.terminals.borrow_mut().remove(&tid);
-        let _ = std::fs::remove_file(crate::paths::mirror_path(&tid));
+        crate::paths::remove_pane_files(&tid);
         term.shutdown();
-
-        if let (Some(sibling), Some(dead)) = (sibling, dead_parent) {
-            if let Some(grand) = dead.parent() {
-                if let Some(gp) = grand.downcast_ref::<gtk::Paned>() {
-                    if gp.start_child().as_ref() == Some(dead.upcast_ref()) {
-                        gp.set_start_child(Some(&sibling));
-                    } else {
-                        gp.set_end_child(Some(&sibling));
-                    }
-                } else if let Some(gb) = grand.downcast_ref::<gtk::Box>() {
-                    gb.remove(&dead);
-                    gb.append(&sibling);
-                }
-            }
-        }
 
         let next_focus = {
             let tabs = layout.tabs.borrow();
             let Some(tab) = tabs.get(tab_idx) else {
                 return;
             };
-            let mut terms = tab.terms.borrow_mut();
-            if let Some(pos) = terms.iter().position(|t| Rc::as_ptr(t) == ptr) {
-                terms.remove(pos);
-            }
-            if !terms.is_empty() {
-                let idx = tab.focused.get().min(terms.len() - 1);
-                tab.focused.set(idx);
-                terms.get(idx).cloned()
-            } else {
-                None
-            }
+            let next_term = {
+                let mut terms = tab.terms.borrow_mut();
+                if let Some(pos) = terms.iter().position(|t| Rc::as_ptr(t) == ptr) {
+                    terms.remove(pos);
+                }
+                if !terms.is_empty() {
+                    let idx = tab.focused.get().min(terms.len() - 1);
+                    tab.focused.set(idx);
+                    terms.get(idx).cloned()
+                } else {
+                    None
+                }
+            };
+            tab.rearrange_panes();
+            next_term
         };
 
         self.apply_pane_chrome_for_tab(&layout, tab_idx);
@@ -2548,6 +2496,7 @@ impl Window {
             let cur = tab.focused.get() as i32;
             let next = (cur + delta).rem_euclid(terms.len() as i32) as usize;
             tab.focused.set(next);
+            tab.scroll_subagent_into_view(next);
             terms.get(next).cloned()
         };
         self.apply_pane_chrome_for_tab(&layout, index);
@@ -2607,6 +2556,7 @@ impl Window {
         if let Some(layout) = self.active_layout() {
             if let Some(tab) = layout.tabs.borrow().get(tab_idx) {
                 tab.focused.set(pane_pos);
+                tab.scroll_subagent_into_view(pane_pos);
             }
             self.apply_pane_chrome_for_tab(&layout, tab_idx);
         }
@@ -2691,7 +2641,7 @@ impl Window {
         let layout = self
             .active_layout()
             .unwrap_or_else(|| self.add_layout("Layout", None, None));
-        self.add_tab_into(&layout, term.pane_box.clone().upcast(), vec![term.clone()], None, true);
+        self.add_tab_into(&layout, vec![term.clone()], None, true);
         term
     }
 
@@ -2937,14 +2887,15 @@ impl Window {
         let mut titles = Vec::new();
         {
             let tabs = layout.tabs.borrow();
-            let terminals = self.terminals.borrow();
             for tab in tabs.iter() {
-                let root = tab
-                    .content
-                    .first_child()
-                    .map(|child| serialize_tree(&child, &terminals))
-                    .unwrap_or(Value::Null);
-                trees.push(root);
+                let w = tab.main_paned.width();
+                let ratio = if w > 20 && tab.main_paned.end_child().is_some() {
+                    (tab.main_paned.position() as f64 / w as f64).clamp(0.20, 0.80)
+                } else {
+                    0.44
+                };
+                let tree = serialize_tab_terms(&tab.terms.borrow(), ratio);
+                trees.push(tree);
                 titles.push(tab.fixed_title.borrow().clone());
             }
         }
@@ -3031,13 +2982,13 @@ impl Window {
         let spawner = self.spawner();
         if let Some(tabs) = state.get("tabs").and_then(Value::as_array).cloned() {
             for (index, tree) in tabs.into_iter().enumerate() {
-                let (root, terms) = build_tree(&tree, &spawner, true);
+                let terms = spawn_tab_terminals(&tree, &spawner);
                 for term in &terms {
                     self.register_terminal(term);
                 }
                 let title = titles.get(index).cloned().flatten();
-                if let Some(root) = root {
-                    self.add_tab_into(&layout, root, terms, title, index == 0);
+                if !terms.is_empty() {
+                    self.add_tab_into(&layout, terms, title, index == 0);
                 }
             }
         }
@@ -3749,9 +3700,8 @@ fn collect_terminal_commands(node: &Value) -> Vec<(String, String)> {
 
 fn build_split_menu() -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append(Some("Split Right"), Some("win.split-right"));
-    menu.append(Some("Split Down"), Some("win.split-down"));
-    menu.append(Some("Close Pane"), Some("win.close-tab"));
+    menu.append(Some("Add Sub-Agent Pane"), Some("win.split-right"));
+    menu.append(Some("Close Focused Pane"), Some("win.close-tab"));
     menu
 }
 
@@ -3816,11 +3766,6 @@ fn build_sidebar_menu() -> gio::Menu {
     menu.append_section(None, &layouts_menu);
 
     menu
-}
-
-enum Slot {
-    Paned(gtk::Widget, bool),
-    Box(gtk::Widget),
 }
 
 /// Weak handle to a Window (breaks Rc cycles inside callbacks).

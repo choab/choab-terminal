@@ -152,6 +152,26 @@ scrolledwindow, listview {{ background-color: transparent; }}
     box-shadow: inset 0 0 0 1px {accent};
 }}
 
+.grove-subagents-panel {{
+    background-color: {sidebar};
+    border-left: 1px solid alpha({border}, 0.55);
+}}
+
+.grove-subagents-header {{
+    background-color: {header};
+    color: {fg};
+    border-bottom: 1px solid alpha({border}, 0.50);
+}}
+
+.grove-subagents-list .grove-pane {{
+    background-color: {term_bg};
+    box-shadow: inset 0 0 0 1px alpha({border}, 0.60);
+}}
+
+.grove-subagents-list .grove-pane:focus-within {{
+    box-shadow: inset 0 0 0 1.5px {accent};
+}}
+
 .grove-status-dot {{
     background-color: {accent};
 }}

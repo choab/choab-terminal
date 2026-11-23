@@ -104,7 +104,7 @@
     <div class="titlebar">
       <div class="controls"><i></i><i></i><i></i></div>
       <div class="tabs">
-        <div class="tab active"><span class="dot"></span> team | queen — 3/3 green</div>
+        <div class="tab active"><span class="dot"></span> team | main — 3/3 green</div>
         <div class="tab"><span class="dot" style="background:var(--muted)"></span> dev-server</div>
         <div class="tabbtn">＋</div>
       </div>
@@ -122,8 +122,8 @@
       </div>
 
       <div class="panes">
-        <div class="pane focused"><div class="cap">queen · claude-opus · write</div>
-          <div class="term" id="t-queen"><span class="p">$</span> claude <span class="c"># team coordinator — you may run grove pane/send/read/title</span>
+        <div class="pane focused"><div class="cap">main · claude-opus · write</div>
+          <div class="term" id="t-main"><span class="p">$</span> claude <span class="c"># principal coordinator — you may run choab-terminal pane/send/read/title</span>
 <span class="a">●</span> Goal: refactor <span class="warn">src/auth</span>, tests green, no behaviour change
 <span class="c">→ grove pane --id api --cwd .wt/api --cmd claude</span>
 <span class="c">→ grove pane --id web --cwd .wt/web --cmd claude</span>
@@ -155,7 +155,7 @@
   <div class="democtl">
     <button class="btn ok" id="run">▶ Run the simulated team</button>
     <button class="btn" id="reset">Reset</button>
-    <span class="hint">Everything the queen “knows” arrives as command output in its own pane — watch it read <code>grove read</code>.</span>
+    <span class="hint">Everything the principal (<code>main</code>) “knows” arrives as command output in its own pane — watch it read <code>choab-terminal read</code>.</span>
   </div>
 
   <!-- ============ SCHEMA PARTS ============ -->
@@ -166,7 +166,7 @@
   "tabs": [{
     "title": "team",
     "layout": { "type": "split", "orientation": "h", "ratio": 0.42,
-      "a": { "type": "term", "id": "queen", "title": "queen",
+      "a": { "type": "term", "id": "main", "title": "main",
              "command": "claude --append-system-prompt 'Coordinator. Delegate with grove send, observe with grove read. Never edit files yourself.'" },
       "b": { "type": "split", "orientation": "v", "ratio": 0.5,
         "a": { "type": "term", "id": "api",   "command": "claude --permission-mode plan --append-system-prompt 'Read-only analyst. End with RESULT: … or QUESTION: … and stop.'" },
@@ -198,7 +198,7 @@ RESULT T2 done
 QUESTION (tests): session store — redis or memory?
 waiting…
 
-<span style="color:var(--muted)"># what the queen runs</span>
+<span style="color:var(--muted)"># what main (principal) runs</span>
 grove read api --tail 40        <span style="color:var(--muted)">← sees the RESULT block</span>
 grove send tests "in-memory; note redis adapter"
 grove title api "T2 · done"
@@ -225,7 +225,7 @@ grove title tests "T4 · answered"</code></pre>
   <h2>5 · Permissions — unchanged, still readonly-first</h2>
   <table>
     <tr><th>actor</th><th>read</th><th>write</th><th>drive other panes</th><th>gate</th></tr>
-    <tr><td><b>queen</b></td><td>✓</td><td>✓ in scope · asks the human outside</td><td>✓ pane/send/read/title</td><td>—</td></tr>
+    <tr><td><b>main (principal)</b></td><td>✓</td><td>✓ in scope · asks the human outside</td><td>✓ pane/send/read/title</td><td>—</td></tr>
     <tr><td><b>workers</b></td><td>✓ own worktree</td><td><span style="color:var(--cyan)">✗ read-only CLI mode</span></td><td>✗ (they may print, that's all)</td><td>—</td></tr>
     <tr><td><b>human</b></td><td>—</td><td>types into any pane</td><td>—</td><td><span style="color:var(--yellow)">answers in-pane</span></td></tr>
   </table>

@@ -2,7 +2,6 @@
 //! GTK tree back to JSON. A port of `python-ref/grove/panes.py`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -55,11 +54,15 @@ impl Spawner {
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
-            .map(str::to_string)
+            .map(|id| if id == "queen" { "main".to_string() } else { id.to_string() })
             .unwrap_or_else(|| {
                 let mut next = self.next_id.borrow_mut();
                 *next += 1;
-                format!("t{}", *next)
+                if *next == 1 {
+                    "main".to_string()
+                } else {
+                    format!("t{}", *next)
+                }
             });
 
         let command = node.get("command").and_then(Value::as_str).unwrap_or("");
@@ -140,13 +143,10 @@ pub fn schedule_paned_ratio(paned: &gtk::Paned, ratio: f64) {
     });
 }
 
-/// Build a GTK pane tree from a resolved layout node, returning the root widget
-/// and every terminal in it (depth first).
-pub fn build_tree(
-    node: &Value,
-    spawner: &Spawner,
-    paned_style: bool,
-) -> (Option<gtk::Widget>, Vec<Rc<TerminalWidget>>) {
+/// Spawn all terminal leaves from a layout node in depth-first order:
+/// index 0 becomes the `Brain` terminal, indices 1..N become the `Sub-Agents`
+/// inside the scrollable sub-agents panel.
+pub fn spawn_tab_terminals(node: &Value, spawner: &Spawner) -> Vec<Rc<TerminalWidget>> {
     let obj = node.as_object();
     let kind = obj
         .and_then(|o| o.get("type"))
@@ -154,115 +154,55 @@ pub fn build_tree(
         .unwrap_or("term");
 
     if kind == "split" {
-        let orientation = match obj
-            .and_then(|o| o.get("orientation"))
-            .and_then(Value::as_str)
-            .unwrap_or("h")
-        {
-            "v" => gtk::Orientation::Vertical,
-            _ => gtk::Orientation::Horizontal,
-        };
-        let ratio = obj
-            .and_then(|o| o.get("ratio"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.5);
-
-        let (a, mut terms_a) = build_tree(
+        let mut terms = spawn_tab_terminals(
             obj.and_then(|o| o.get("a")).unwrap_or(&Value::Null),
             spawner,
-            paned_style,
         );
-        let (b, terms_b) = build_tree(
+        terms.extend(spawn_tab_terminals(
             obj.and_then(|o| o.get("b")).unwrap_or(&Value::Null),
             spawner,
-            paned_style,
-        );
-
-        let paned = gtk::Paned::builder()
-            .orientation(orientation)
-            .wide_handle(false)
-            .hexpand(true)
-            .vexpand(true)
-            .resize_start_child(true)
-            .resize_end_child(true)
-            .shrink_start_child(false)
-            .shrink_end_child(false)
-            .build();
-        if paned_style {
-            paned.add_css_class("grove-paned");
-        }
-        if let Some(a) = a {
-            paned.set_start_child(Some(&a));
-        }
-        if let Some(b) = b {
-            paned.set_end_child(Some(&b));
-        }
-        schedule_paned_ratio(&paned, ratio);
-        {
-            let r = ratio;
-            paned.connect_map(move |p| {
-                schedule_paned_ratio(p, r);
-            });
-        }
-        terms_a.extend(terms_b);
-        return (Some(paned.upcast()), terms_a);
+        ));
+        return terms;
     }
 
-    let term = spawner.spawn(node);
-    let pane: gtk::Widget = term.pane_box.clone().upcast();
-    (Some(pane), vec![term])
+    vec![spawner.spawn(node)]
 }
 
-/// Serialise the live GTK pane tree back into a layout tree.
-pub fn serialize_tree(
-    widget: &gtk::Widget,
-    terminals: &HashMap<String, Rc<TerminalWidget>>,
-) -> Value {
-    if let Some(paned) = widget.downcast_ref::<gtk::Paned>() {
-        let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
-        let extent = if horizontal {
-            paned.width()
-        } else {
-            paned.height()
-        };
-        let ratio = if extent > 0 {
-            (paned.position() as f64 / extent as f64).clamp(0.1, 0.9)
-        } else {
-            0.5
-        };
-        let empty = Value::Null;
-        return json!({
-            "type": "split",
-            "orientation": if horizontal { "h" } else { "v" },
-            "ratio": ((ratio * 1000.0).round()) / 1000.0,
-            "a": paned
-                .start_child()
-                .map(|child| serialize_tree(&child, terminals))
-                .unwrap_or_else(|| empty.clone()),
-            "b": paned
-                .end_child()
-                .map(|child| serialize_tree(&child, terminals))
-                .unwrap_or(empty),
-        });
+/// Serialise `[Brain, Sub-Agent 1, ..., Sub-Agent N]` into a valid `choab-layout`
+/// v1 tree (`Brain` on the left of a horizontal split, `Sub-Agents` stacked
+/// vertically on the right).
+pub fn serialize_tab_terms(terms: &[Rc<TerminalWidget>], brain_ratio: f64) -> Value {
+    if terms.is_empty() {
+        return json!({"type": "term", "cwd": "~", "command": ""});
     }
+    if terms.len() == 1 {
+        return terms[0].to_layout();
+    }
+    let sub_leaves: Vec<Value> = terms[1..].iter().map(|t| t.to_layout()).collect();
+    let sub_tree = fold_vertical_splits(&sub_leaves);
+    let ratio = ((brain_ratio.clamp(0.15, 0.85) * 1000.0).round()) / 1000.0;
+    json!({
+        "type": "split",
+        "orientation": "h",
+        "ratio": ratio,
+        "a": terms[0].to_layout(),
+        "b": sub_tree,
+    })
+}
 
-    if let Some(box_) = widget.downcast_ref::<gtk::Box>() {
-        let box_name = box_.widget_name();
-        if !box_name.is_empty() {
-            if let Some(term) = terminals.get(box_name.as_str()) {
-                return term.to_layout();
-            }
-        }
-        let mut child_opt = box_.first_child();
-        while let Some(child) = child_opt {
-            let name = child.widget_name();
-            if !name.is_empty() {
-                if let Some(term) = terminals.get(name.as_str()) {
-                    return term.to_layout();
-                }
-            }
-            child_opt = child.next_sibling();
+fn fold_vertical_splits(leaves: &[Value]) -> Value {
+    match leaves {
+        [] => json!({"type": "term", "cwd": "~", "command": ""}),
+        [single] => single.clone(),
+        [first, rest @ ..] => {
+            let ratio = ((1.0 / (leaves.len() as f64) * 1000.0).round()) / 1000.0;
+            json!({
+                "type": "split",
+                "orientation": "v",
+                "ratio": ratio.clamp(0.1, 0.9),
+                "a": first.clone(),
+                "b": fold_vertical_splits(rest),
+            })
         }
     }
-    json!({"type": "term", "cwd": "~", "command": ""})
 }
