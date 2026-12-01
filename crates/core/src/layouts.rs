@@ -14,8 +14,10 @@ pub const VERSION: i64 = 1;
 pub const MODES: [&str; 4] = ["ask", "run", "type", "skip"];
 
 const DOCUMENT_KEYS: [&str; 6] = ["format", "version", "name", "commands", "window", "tabs"];
-const TAB_KEYS: [&str; 2] = ["title", "layout"];
-const TERMINAL_KEYS: [&str; 7] = ["type", "cwd", "command", "mode", "title", "id", "theme"];
+const TAB_KEYS: [&str; 3] = ["title", "layout", "brain"];
+const TERMINAL_KEYS: [&str; 9] = [
+    "type", "cwd", "command", "mode", "title", "id", "theme", "height", "model",
+];
 const SPLIT_KEYS: [&str; 5] = ["type", "orientation", "ratio", "a", "b"];
 
 pub const HELP: &str = r#"A layout is JSON with a tab per entry and a pane tree inside each tab.
@@ -77,6 +79,10 @@ pub fn write_file(path: &Path, document: &Value) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, pretty(document))
+}
+
+pub fn delete_file(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
 }
 
 pub fn pretty(document: &Value) -> String {
@@ -237,6 +243,16 @@ fn validate_node(node: &Value, where_: &str) -> Vec<String> {
                 }
             }
         }
+        if let Some(height) = obj.get("height") {
+            if !height.is_number() {
+                problems.push(format!("{where_}.height must be a number"));
+            }
+        }
+        if let Some(model) = obj.get("model") {
+            if !model.is_string() {
+                problems.push(format!("{where_}.model must be a string"));
+            }
+        }
         return problems;
     }
 
@@ -320,7 +336,11 @@ pub fn normalise(document: &Value) -> Value {
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| format!("tab {}", index + 1));
             let layout = tab_obj.get("layout").cloned().unwrap_or_else(|| tab.clone());
-            json!({ "title": title, "layout": normalise_node(&layout) })
+            let mut tab_out = json!({ "title": title, "layout": normalise_node(&layout) });
+            if let Some(brain) = tab_obj.get("brain").and_then(Value::as_bool) {
+                tab_out["brain"] = Value::Bool(brain);
+            }
+            tab_out
         })
         .collect();
     out.insert("tabs".into(), Value::Array(tabs));
@@ -360,11 +380,16 @@ fn normalise_node(node: &Value) -> Value {
         "command".into(),
         obj.get("command").and_then(Value::as_str).unwrap_or("").into(),
     );
-    for key in ["title", "mode", "id", "theme"] {
+    for key in ["title", "mode", "id", "theme", "model"] {
         if let Some(value) = obj.get(key) {
             if !value.is_null() && value.as_str() != Some("") {
                 out.insert(key.into(), value.clone());
             }
+        }
+    }
+    if let Some(height) = obj.get("height").and_then(Value::as_i64) {
+        if height >= 100 {
+            out.insert("height".into(), Value::Number(height.into()));
         }
     }
     Value::Object(out)
@@ -434,11 +459,16 @@ fn from_tree(tree: &Value) -> Value {
         "command".into(),
         obj.get("command").and_then(Value::as_str).unwrap_or("").into(),
     );
-    for key in ["mode", "id", "theme", "title"] {
+    for key in ["mode", "id", "theme", "title", "model"] {
         if let Some(value) = obj.get(key) {
             if !value.is_null() && value.as_str() != Some("") {
                 node.insert(key.into(), value.clone());
             }
+        }
+    }
+    if let Some(height) = obj.get("height").and_then(Value::as_i64) {
+        if height >= 100 {
+            node.insert("height".into(), Value::Number(height.into()));
         }
     }
     Value::Object(node)
@@ -517,11 +547,16 @@ fn resolve_node(node: &Value, default: &str) -> Value {
         obj.get("command").and_then(Value::as_str).unwrap_or("").into(),
     );
     resolved.insert("mode".into(), node_mode.into());
-    for key in ["id", "theme", "title"] {
+    for key in ["id", "theme", "title", "model"] {
         if let Some(value) = obj.get(key) {
             if !value.is_null() && value.as_str() != Some("") {
                 resolved.insert(key.into(), value.clone());
             }
+        }
+    }
+    if let Some(height) = obj.get("height").and_then(Value::as_i64) {
+        if height >= 100 {
+            resolved.insert("height".into(), Value::Number(height.into()));
         }
     }
     Value::Object(resolved)

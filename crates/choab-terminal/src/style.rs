@@ -147,11 +147,6 @@ scrolledwindow, listview {{ background-color: transparent; }}
     box-shadow: inset 0 0 0 2px {accent};
 }}
 
-.grove-wf-sync:checked {{
-    background-color: alpha({accent}, 0.24);
-    box-shadow: inset 0 0 0 1px {accent};
-}}
-
 .grove-subagents-panel {{
     background-color: {sidebar};
     border-left: 1px solid alpha({border}, 0.55);

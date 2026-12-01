@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk4 as gtk;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::terminal::{Palette, TerminalWidget};
 
@@ -21,7 +21,18 @@ impl Spawner {
     /// One terminal from a resolved layout node
     /// (`{"type":"term","cwd":…,"command":…,"mode":…,"id":…,"theme":…}`).
     pub fn spawn(&self, node: &Value) -> Rc<TerminalWidget> {
-        let (default_dir, font, _scale, scrollback, shell, keep_open, cursor_accent, win_theme) = {
+        let (
+            default_dir,
+            font,
+            _scale,
+            scrollback,
+            shell,
+            keep_open,
+            cursor_accent,
+            win_theme,
+            ws_mode,
+            default_sub_h,
+        ) = {
             let cfg = self.config.borrow();
             let s = cfg.get_str("shell");
             let shell = if s.trim().is_empty() { None } else { Some(s) };
@@ -34,6 +45,8 @@ impl Spawner {
                 cfg.get_bool("keep-open"),
                 cfg.get_bool("cursor-accent"),
                 cfg.get_str("theme"),
+                cfg.get_str("workspace-mode"),
+                (cfg.get_i64("subagent-height").max(140) as i32).clamp(140, 1200),
             )
         };
 
@@ -58,7 +71,7 @@ impl Spawner {
             .unwrap_or_else(|| {
                 let mut next = self.next_id.borrow_mut();
                 *next += 1;
-                if *next == 1 {
+                if *next == 1 && ws_mode == "brain" {
                     "main".to_string()
                 } else {
                     format!("t{}", *next)
@@ -86,18 +99,36 @@ impl Spawner {
         let theme = choab_core::themes::get(Some(active_theme_id));
         let palette = Palette::from_theme_with(&theme, cursor_accent);
 
+        let tab_id = node
+            .get("tab_id")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize);
+        let creator_pane = node
+            .get("creator_pane")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let term = TerminalWidget::new_with_command(
             &dir,
             &font,
             shell.as_deref(),
             palette,
             &id,
+            tab_id,
+            creator_pane,
             scrollback,
             command,
             mode,
             keep_open,
             self.on_zoom.clone(),
         );
+        if let Some(alias) = node
+            .get("alias")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            term.set_alias(alias);
+        }
         if !theme_override.is_empty() {
             term.set_theme_override(&theme_override);
         }
@@ -110,6 +141,27 @@ impl Spawner {
         }
         {
             let cfg = self.config.borrow();
+            term.card_height.set(default_sub_h);
+            if let Some(h) = node
+                .get("height")
+                .and_then(Value::as_i64)
+                .map(|v| v as i32)
+                .or_else(|| cfg.remembered_pane_height(&id))
+            {
+                if h >= 110 {
+                    term.set_card_height(h, true);
+                }
+            }
+            if let Some(m) = node
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| cfg.remembered_pane_model(&id))
+            {
+                if !m.trim().is_empty() {
+                    *term.model.borrow_mut() = m;
+                }
+            }
             term.apply_config(&cfg);
         }
         term
@@ -168,41 +220,38 @@ pub fn spawn_tab_terminals(node: &Value, spawner: &Spawner) -> Vec<Rc<TerminalWi
     vec![spawner.spawn(node)]
 }
 
-/// Serialise `[Brain, Sub-Agent 1, ..., Sub-Agent N]` into a valid `choab-layout`
-/// v1 tree (`Brain` on the left of a horizontal split, `Sub-Agents` stacked
-/// vertically on the right).
-pub fn serialize_tab_terms(terms: &[Rc<TerminalWidget>], brain_ratio: f64) -> Value {
-    if terms.is_empty() {
-        return json!({"type": "term", "cwd": "~", "command": ""});
+/// Infer whether a loaded layout tab tree should open with a Brain panel on the left
+/// or in Terminals-Only (No Brain) mode.
+pub fn infer_tab_has_brain(
+    tree: &Value,
+    explicit_brain: Option<bool>,
+    default_brain: bool,
+) -> bool {
+    if let Some(b) = explicit_brain {
+        return b;
     }
-    if terms.len() == 1 {
-        return terms[0].to_layout();
-    }
-    let sub_leaves: Vec<Value> = terms[1..].iter().map(|t| t.to_layout()).collect();
-    let sub_tree = fold_vertical_splits(&sub_leaves);
-    let ratio = ((brain_ratio.clamp(0.15, 0.85) * 1000.0).round()) / 1000.0;
-    json!({
-        "type": "split",
-        "orientation": "h",
-        "ratio": ratio,
-        "a": terms[0].to_layout(),
-        "b": sub_tree,
-    })
-}
-
-fn fold_vertical_splits(leaves: &[Value]) -> Value {
-    match leaves {
-        [] => json!({"type": "term", "cwd": "~", "command": ""}),
-        [single] => single.clone(),
-        [first, rest @ ..] => {
-            let ratio = ((1.0 / (leaves.len() as f64) * 1000.0).round()) / 1000.0;
-            json!({
-                "type": "split",
-                "orientation": "v",
-                "ratio": ratio.clamp(0.1, 0.9),
-                "a": first.clone(),
-                "b": fold_vertical_splits(rest),
-            })
+    let Some(obj) = tree.as_object() else {
+        return default_brain;
+    };
+    if obj.get("type").and_then(Value::as_str) == Some("split") {
+        let orient = obj
+            .get("orientation")
+            .and_then(Value::as_str)
+            .unwrap_or("h");
+        if matches!(orient, "v" | "vertical") {
+            return false;
+        }
+        if let Some(a_id) = obj
+            .get("a")
+            .and_then(Value::as_object)
+            .and_then(|a| a.get("id"))
+            .and_then(Value::as_str)
+        {
+            if matches!(a_id, "main" | "brain" | "queen" | "principal") {
+                return true;
+            }
         }
     }
+    default_brain
 }
+

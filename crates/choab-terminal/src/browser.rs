@@ -558,6 +558,117 @@ impl FileBrowser {
     }
 }
 
+/// Build a compact one-line subtitle and a detailed multi-line breakdown for any layout document.
+pub fn summarize_layout_document(doc: &serde_json::Value) -> (String, String) {
+    fn collect_panes(node: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        let Some(obj) = node.as_object() else { return };
+        if obj.get("type").and_then(serde_json::Value::as_str) == Some("split") {
+            if let Some(a) = obj.get("a") {
+                collect_panes(a, out);
+            }
+            if let Some(b) = obj.get("b") {
+                collect_panes(b, out);
+            }
+        } else {
+            out.push(node.clone());
+        }
+    }
+
+    let tabs = doc
+        .get("tabs")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tab_count = tabs.len();
+    let mut total_panes = 0usize;
+    let mut total_cmds = 0usize;
+    let mut folder_names: Vec<String> = Vec::new();
+    let mut details_lines: Vec<String> = Vec::new();
+
+    for (t_idx, tab) in tabs.iter().enumerate() {
+        let t_title = tab
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Tab {}", t_idx + 1));
+        let brain_flag = match tab.get("brain").and_then(serde_json::Value::as_bool) {
+            Some(true) => " [Brain + Sub-Agents]",
+            Some(false) => " [Terminals Only]",
+            None => "",
+        };
+        let tree = tab.get("layout").unwrap_or(tab);
+        let mut panes = Vec::new();
+        collect_panes(tree, &mut panes);
+        total_panes += panes.len();
+        details_lines.push(format!(
+            "Tab {}: {} ({} pane{}){}",
+            t_idx + 1,
+            t_title,
+            panes.len(),
+            if panes.len() == 1 { "" } else { "s" },
+            brain_flag
+        ));
+
+        for (p_idx, p) in panes.iter().enumerate() {
+            let pid = p
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("#{s}"))
+                .unwrap_or_else(|| format!("pane {}", p_idx + 1));
+            let cwd = p
+                .get("cwd")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("~");
+            let short_folder = Path::new(cwd)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| cwd.to_string());
+            if !short_folder.is_empty()
+                && short_folder != "~"
+                && !folder_names.contains(&short_folder)
+            {
+                folder_names.push(short_folder);
+            }
+            let cmd = p
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let mode = p
+                .get("mode")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("run");
+            if !cmd.is_empty() {
+                total_cmds += 1;
+                details_lines.push(format!("  • {pid}  cwd: {cwd}  cmd: {cmd} ({mode})"));
+            } else {
+                details_lines.push(format!("  • {pid}  cwd: {cwd}  (shell)"));
+            }
+        }
+    }
+
+    let mut bits = vec![
+        format!("{tab_count} tab{}", if tab_count == 1 { "" } else { "s" }),
+        format!(
+            "{total_panes} pane{}",
+            if total_panes == 1 { "" } else { "s" }
+        ),
+    ];
+    if total_cmds > 0 {
+        bits.push(format!(
+            "{total_cmds} cmd{}",
+            if total_cmds == 1 { "" } else { "s" }
+        ));
+    }
+    if !folder_names.is_empty() {
+        let preview: Vec<String> = folder_names.into_iter().take(2).collect();
+        bits.push(preview.join(", "));
+    }
+    (bits.join(" · "), details_lines.join("\n"))
+}
+
 /// Summary of one running layout for rendering in the sidebar.
 #[derive(Clone, Debug)]
 pub struct LayoutSummary {
@@ -566,6 +677,8 @@ pub struct LayoutSummary {
     pub subtitle: String,
     pub attention: bool,
     pub active: bool,
+    pub document: serde_json::Value,
+    pub path: Option<PathBuf>,
 }
 
 /// Summary of a remembered previous layout stored in `config.json`.
@@ -575,6 +688,14 @@ pub struct RecentLayoutSummary {
     pub subtitle: String,
     pub document: serde_json::Value,
     pub path: Option<PathBuf>,
+}
+
+/// Summary of a saved workspace in `config.json`.
+#[derive(Clone, Debug)]
+pub struct WorkspaceSummary {
+    pub name: String,
+    pub subtitle: String,
+    pub document: serde_json::Value,
 }
 
 /// Sidebar page showing running layouts + previous layouts + saved layout files + saved workspaces.
@@ -596,8 +717,12 @@ pub struct RunningLayoutList {
     on_remove_recent: Rc<dyn Fn(String)>,
     on_open_file: Rc<dyn Fn(PathBuf)>,
     on_edit_file: Rc<dyn Fn(PathBuf)>,
+    on_delete_file: Rc<dyn Fn(PathBuf)>,
+    on_reveal_folder: Rc<dyn Fn(PathBuf)>,
+    on_open_folder_external: Rc<dyn Fn(PathBuf)>,
     on_open_workspace: Rc<dyn Fn(String)>,
     on_delete_workspace: Rc<dyn Fn(String)>,
+    on_info_doc: Rc<dyn Fn(String, Option<PathBuf>, serde_json::Value, Option<usize>)>,
 }
 
 impl RunningLayoutList {
@@ -612,10 +737,15 @@ impl RunningLayoutList {
         on_open_layout: Rc<dyn Fn()>,
         on_open_recent: Rc<dyn Fn(RecentLayoutSummary)>,
         on_remove_recent: Rc<dyn Fn(String)>,
+        on_clear_recent: Rc<dyn Fn()>,
         on_open_file: Rc<dyn Fn(PathBuf)>,
         on_edit_file: Rc<dyn Fn(PathBuf)>,
+        on_delete_file: Rc<dyn Fn(PathBuf)>,
+        on_reveal_folder: Rc<dyn Fn(PathBuf)>,
+        on_open_folder_external: Rc<dyn Fn(PathBuf)>,
         on_open_workspace: Rc<dyn Fn(String)>,
         on_delete_workspace: Rc<dyn Fn(String)>,
+        on_info_doc: Rc<dyn Fn(String, Option<PathBuf>, serde_json::Value, Option<usize>)>,
     ) -> Rc<RunningLayoutList> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
@@ -640,10 +770,20 @@ impl RunningLayoutList {
         recent_group.set_margin_end(6);
         recent_group.set_visible(false);
 
+        let recent_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let recent_heading = gtk::Label::new(Some("PREVIOUS LAYOUTS"));
         recent_heading.add_css_class("grove-section-header");
         recent_heading.set_xalign(0.0);
-        recent_group.append(&recent_heading);
+        recent_heading.set_hexpand(true);
+        recent_hdr.append(&recent_heading);
+
+        let clear_recent_btn = gtk::Button::from_icon_name("edit-clear-all-symbolic");
+        clear_recent_btn.add_css_class("flat");
+        clear_recent_btn.set_valign(gtk::Align::Center);
+        clear_recent_btn.set_tooltip_text(Some("Clear all previous layouts from history"));
+        clear_recent_btn.connect_clicked(move |_| on_clear_recent());
+        recent_hdr.append(&clear_recent_btn);
+        recent_group.append(&recent_hdr);
 
         let recent_list = gtk::ListBox::new();
         recent_list.add_css_class("boxed-list");
@@ -657,12 +797,56 @@ impl RunningLayoutList {
         files_group.set_margin_bottom(6);
         files_group.set_margin_start(6);
         files_group.set_margin_end(6);
-        files_group.set_visible(false);
 
+        let layouts_dir = choab_core::layouts::default_dir();
+        let files_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let files_heading = gtk::Label::new(Some("SAVED LAYOUT FILES"));
         files_heading.add_css_class("grove-section-header");
         files_heading.set_xalign(0.0);
-        files_group.append(&files_heading);
+        files_heading.set_hexpand(true);
+        files_hdr.append(&files_heading);
+
+        let browse_layouts_btn = gtk::Button::from_icon_name("folder-symbolic");
+        browse_layouts_btn.add_css_class("flat");
+        browse_layouts_btn.set_valign(gtk::Align::Center);
+        browse_layouts_btn.set_tooltip_text(Some(&format!(
+            "Browse saved layouts folder in Files sidebar ({})",
+            layouts_dir.display()
+        )));
+        {
+            let cb = on_reveal_folder.clone();
+            let dir = layouts_dir.clone();
+            browse_layouts_btn.connect_clicked(move |_| cb(dir.clone()));
+        }
+        files_hdr.append(&browse_layouts_btn);
+
+        let open_layouts_dir_btn = gtk::Button::from_icon_name("folder-open-symbolic");
+        open_layouts_dir_btn.add_css_class("flat");
+        open_layouts_dir_btn.set_valign(gtk::Align::Center);
+        open_layouts_dir_btn.set_tooltip_text(Some(&format!(
+            "Open saved layouts folder in system file manager ({})",
+            layouts_dir.display()
+        )));
+        {
+            let cb = on_open_folder_external.clone();
+            let dir = layouts_dir.clone();
+            open_layouts_dir_btn.connect_clicked(move |_| cb(dir.clone()));
+        }
+        files_hdr.append(&open_layouts_dir_btn);
+        files_group.append(&files_hdr);
+
+        let dir_pretty = crate::terminal::pretty_path(&layouts_dir);
+        let files_dir_lbl = gtk::Label::new(Some(&dir_pretty));
+        files_dir_lbl.set_xalign(0.0);
+        files_dir_lbl.set_margin_start(4);
+        files_dir_lbl.set_margin_end(4);
+        files_dir_lbl.set_selectable(true);
+        files_dir_lbl.set_ellipsize(pango::EllipsizeMode::Start);
+        files_dir_lbl.add_css_class("dim-label");
+        files_dir_lbl.add_css_class("caption");
+        files_dir_lbl.add_css_class("monospace");
+        files_dir_lbl.set_tooltip_text(Some(&layouts_dir.display().to_string()));
+        files_group.append(&files_dir_lbl);
 
         let files_list = gtk::ListBox::new();
         files_list.add_css_class("boxed-list");
@@ -755,8 +939,12 @@ impl RunningLayoutList {
             on_remove_recent,
             on_open_file,
             on_edit_file,
+            on_delete_file,
+            on_reveal_folder,
+            on_open_folder_external,
             on_open_workspace,
             on_delete_workspace,
+            on_info_doc,
         });
 
         {
@@ -780,7 +968,7 @@ impl RunningLayoutList {
         &self,
         summaries: &[LayoutSummary],
         recent: &[RecentLayoutSummary],
-        workspaces: &[String],
+        workspaces: &[WorkspaceSummary],
     ) {
         self.updating.set(true);
         while let Some(child) = self.listbox.first_child() {
@@ -822,9 +1010,13 @@ impl RunningLayoutList {
         } else {
             self.recent_group.set_visible(true);
             for item in recent {
+                let (_short_sub, details) = summarize_layout_document(&item.document);
                 let row = gtk::ListBoxRow::new();
                 row.set_selectable(false);
-                row.set_tooltip_text(Some(&format!("{} — {}", item.name, item.subtitle)));
+                row.set_tooltip_text(Some(&format!(
+                    "{} — {}\n\n{}",
+                    item.name, item.subtitle, details
+                )));
 
                 let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 box_.set_margin_top(5);
@@ -849,6 +1041,20 @@ impl RunningLayoutList {
                 sub.set_ellipsize(pango::EllipsizeMode::End);
                 text_col.append(&sub);
                 box_.append(&text_col);
+
+                let info_btn = gtk::Button::from_icon_name("dialog-information-symbolic");
+                info_btn.add_css_class("flat");
+                info_btn.add_css_class("grove-row-action");
+                info_btn.set_valign(gtk::Align::Center);
+                info_btn.set_tooltip_text(Some("View layout tabs, panes, folders & commands"));
+                {
+                    let cb = self.on_info_doc.clone();
+                    let it = item.clone();
+                    info_btn.connect_clicked(move |_| {
+                        cb(it.name.clone(), it.path.clone(), it.document.clone(), None);
+                    });
+                }
+                box_.append(&info_btn);
 
                 let open_btn = gtk::Button::from_icon_name("media-playback-start-symbolic");
                 open_btn.add_css_class("flat");
@@ -879,23 +1085,53 @@ impl RunningLayoutList {
             }
         }
 
-        // Saved layout files from ~/.config/grove/layouts/
+        // Saved layout files from ~/.config/choab-terminal/layouts/
         while let Some(child) = self.files_list.first_child() {
             self.files_list.remove(&child);
         }
         let saved_files = choab_core::layouts::list_layouts();
+        self.files_group.set_visible(true);
         if saved_files.is_empty() {
-            self.files_group.set_visible(false);
+            let empty = gtk::Label::new(Some("No saved layout files yet."));
+            empty.add_css_class("dim-label");
+            empty.add_css_class("caption");
+            empty.set_margin_top(10);
+            empty.set_margin_bottom(10);
+            empty.set_margin_start(8);
+            empty.set_xalign(0.0);
+            let placeholder = gtk::ListBoxRow::new();
+            placeholder.set_selectable(false);
+            placeholder.set_activatable(false);
+            placeholder.set_child(Some(&empty));
+            self.files_list.append(&placeholder);
         } else {
-            self.files_group.set_visible(true);
             for path in saved_files {
                 let name = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "layout".into());
+                let parsed_doc = choab_core::layouts::read_file(&path).ok();
+                let (sub_text, details_text) = parsed_doc
+                    .as_ref()
+                    .map(summarize_layout_document)
+                    .unwrap_or_else(|| ("layout file".into(), path.to_string_lossy().to_string()));
+                let running_id = summaries
+                    .iter()
+                    .find(|s| {
+                        s.path.as_deref() == Some(path.as_path())
+                            || s.name.eq_ignore_ascii_case(&name)
+                    })
+                    .map(|s| s.id);
+
                 let row = gtk::ListBoxRow::new();
                 row.set_selectable(false);
-                row.set_tooltip_text(Some(&path.to_string_lossy()));
+                row.set_tooltip_text(Some(&format!(
+                    "{}\nFile: {}\n{}\n\n{}",
+                    name,
+                    path.display(),
+                    sub_text,
+                    details_text
+                )));
 
                 let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 box_.set_margin_top(5);
@@ -907,16 +1143,45 @@ impl RunningLayoutList {
                 icon.set_valign(gtk::Align::Center);
                 box_.append(&icon);
 
-                let lbl = gtk::Label::new(Some(&name));
+                let text_col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+                text_col.set_hexpand(true);
+                let title_str = if running_id.is_some() {
+                    format!("{name} · running")
+                } else {
+                    name.clone()
+                };
+                let lbl = gtk::Label::new(Some(&title_str));
                 lbl.set_xalign(0.0);
-                lbl.set_hexpand(true);
                 lbl.set_ellipsize(pango::EllipsizeMode::End);
-                box_.append(&lbl);
+                text_col.append(&lbl);
+                let sub = gtk::Label::new(Some(&sub_text));
+                sub.set_xalign(0.0);
+                sub.add_css_class("dim-label");
+                sub.add_css_class("caption");
+                sub.set_ellipsize(pango::EllipsizeMode::End);
+                text_col.append(&sub);
+                box_.append(&text_col);
+
+                if let Some(doc) = parsed_doc.clone() {
+                    let info_btn = gtk::Button::from_icon_name("dialog-information-symbolic");
+                    info_btn.add_css_class("flat");
+                    info_btn.add_css_class("grove-row-action");
+                    info_btn.set_valign(gtk::Align::Center);
+                    info_btn.set_tooltip_text(Some("View saved layout info, file path, tabs & panes"));
+                    let cb = self.on_info_doc.clone();
+                    let n = name.clone();
+                    let p = path.clone();
+                    info_btn.connect_clicked(move |_| {
+                        cb(n.clone(), Some(p.clone()), doc.clone(), running_id);
+                    });
+                    box_.append(&info_btn);
+                }
 
                 let open_btn = gtk::Button::from_icon_name("media-playback-start-symbolic");
                 open_btn.add_css_class("flat");
                 open_btn.add_css_class("grove-row-action");
-                open_btn.set_tooltip_text(Some("Launch this layout"));
+                open_btn.set_valign(gtk::Align::Center);
+                open_btn.set_tooltip_text(Some("Open / Launch this saved layout"));
                 {
                     let cb = self.on_open_file.clone();
                     let p = path.clone();
@@ -927,6 +1192,7 @@ impl RunningLayoutList {
                 let edit_btn = gtk::Button::from_icon_name("document-edit-symbolic");
                 edit_btn.add_css_class("flat");
                 edit_btn.add_css_class("grove-row-action");
+                edit_btn.set_valign(gtk::Align::Center);
                 edit_btn.set_tooltip_text(Some("Edit in Visual Layout Builder"));
                 {
                     let cb = self.on_edit_file.clone();
@@ -934,6 +1200,142 @@ impl RunningLayoutList {
                     edit_btn.connect_clicked(move |_| cb(p.clone()));
                 }
                 box_.append(&edit_btn);
+
+                let del_btn = gtk::Button::from_icon_name("user-trash-symbolic");
+                del_btn.add_css_class("flat");
+                del_btn.add_css_class("grove-row-action");
+                del_btn.set_valign(gtk::Align::Center);
+                del_btn.set_tooltip_text(Some(&format!("Delete file {}", path.display())));
+                {
+                    let cb = self.on_delete_file.clone();
+                    let p = path.clone();
+                    del_btn.connect_clicked(move |_| cb(p.clone()));
+                }
+                box_.append(&del_btn);
+
+                if let Some(rid) = running_id {
+                    let close_btn = gtk::Button::from_icon_name("window-close-symbolic");
+                    close_btn.add_css_class("flat");
+                    close_btn.add_css_class("grove-row-action");
+                    close_btn.set_valign(gtk::Align::Center);
+                    close_btn.set_tooltip_text(Some("Close the running instance of this layout"));
+                    let cb = self.on_close.clone();
+                    close_btn.connect_clicked(move |_| cb(rid));
+                    box_.append(&close_btn);
+                }
+
+                // Right-click menu for full control over saved layout files
+                let click = gtk::GestureClick::builder().button(3).build();
+                {
+                    let row_weak = row.downgrade();
+                    let p_for_menu = path.clone();
+                    let on_open = self.on_open_file.clone();
+                    let on_edit = self.on_edit_file.clone();
+                    let on_del = self.on_delete_file.clone();
+                    let on_reveal = self.on_reveal_folder.clone();
+                    let on_ext = self.on_open_folder_external.clone();
+                    click.connect_pressed(move |_, _, x, y| {
+                        let Some(row) = row_weak.upgrade() else { return };
+                        let pop = gtk::Popover::new();
+                        pop.set_parent(&row);
+                        pop.set_has_arrow(false);
+                        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                        let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        menu.set_margin_top(4);
+                        menu.set_margin_bottom(4);
+                        menu.set_margin_start(4);
+                        menu.set_margin_end(4);
+
+                        let add_menu_item =
+                            |label: &str, icon_name: &str, cb: Box<dyn Fn()>| {
+                                let btn = gtk::Button::new();
+                                btn.add_css_class("flat");
+                                let c = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                                c.append(&gtk::Image::from_icon_name(icon_name));
+                                let l = gtk::Label::new(Some(label));
+                                l.set_xalign(0.0);
+                                c.append(&l);
+                                btn.set_child(Some(&c));
+                                let pop_c = pop.clone();
+                                btn.connect_clicked(move |_| {
+                                    pop_c.popdown();
+                                    cb();
+                                });
+                                menu.append(&btn);
+                            };
+
+                        {
+                            let cb = on_open.clone();
+                            let p = p_for_menu.clone();
+                            add_menu_item(
+                                "Open / Launch Layout",
+                                "media-playback-start-symbolic",
+                                Box::new(move || cb(p.clone())),
+                            );
+                        }
+                        {
+                            let cb = on_edit.clone();
+                            let p = p_for_menu.clone();
+                            add_menu_item(
+                                "Edit in Visual Builder",
+                                "document-edit-symbolic",
+                                Box::new(move || cb(p.clone())),
+                            );
+                        }
+                        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                        {
+                            let cb = on_reveal.clone();
+                            let dir = p_for_menu
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(choab_core::layouts::default_dir);
+                            add_menu_item(
+                                "Browse Folder in Sidebar",
+                                "folder-symbolic",
+                                Box::new(move || cb(dir.clone())),
+                            );
+                        }
+                        {
+                            let cb = on_ext.clone();
+                            let dir = p_for_menu
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(choab_core::layouts::default_dir);
+                            add_menu_item(
+                                "Open Folder in File Manager",
+                                "folder-open-symbolic",
+                                Box::new(move || cb(dir.clone())),
+                            );
+                        }
+                        {
+                            let full_str = p_for_menu.display().to_string();
+                            add_menu_item(
+                                "Copy Full File Path",
+                                "edit-copy-symbolic",
+                                Box::new(move || {
+                                    if let Some(d) = gdk::Display::default() {
+                                        d.clipboard().set_text(&full_str);
+                                    }
+                                }),
+                            );
+                        }
+                        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                        {
+                            let cb = on_del.clone();
+                            let p = p_for_menu.clone();
+                            add_menu_item(
+                                "Delete File from Disk…",
+                                "user-trash-symbolic",
+                                Box::new(move || cb(p.clone())),
+                            );
+                        }
+
+                        pop.set_child(Some(&menu));
+                        pop.connect_closed(|p| p.unparent());
+                        pop.popup();
+                    });
+                }
+                row.add_controller(click);
 
                 row.set_child(Some(&box_));
                 self.files_list.append(&row);
@@ -948,9 +1350,14 @@ impl RunningLayoutList {
             self.workspaces_group.set_visible(false);
         } else {
             self.workspaces_group.set_visible(true);
-            for name in workspaces {
+            for ws in workspaces {
+                let (_sub, details) = summarize_layout_document(&ws.document);
                 let row = gtk::ListBoxRow::new();
                 row.set_selectable(false);
+                row.set_tooltip_text(Some(&format!(
+                    "{} — {}\n\n{}",
+                    ws.name, ws.subtitle, details
+                )));
                 let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 box_.set_margin_top(5);
                 box_.set_margin_bottom(5);
@@ -961,19 +1368,42 @@ impl RunningLayoutList {
                 icon.set_valign(gtk::Align::Center);
                 box_.append(&icon);
 
-                let lbl = gtk::Label::new(Some(name));
+                let text_col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+                text_col.set_hexpand(true);
+                let lbl = gtk::Label::new(Some(&ws.name));
                 lbl.set_xalign(0.0);
-                lbl.set_hexpand(true);
                 lbl.set_ellipsize(pango::EllipsizeMode::End);
-                box_.append(&lbl);
+                text_col.append(&lbl);
+                let sub = gtk::Label::new(Some(&ws.subtitle));
+                sub.set_xalign(0.0);
+                sub.add_css_class("dim-label");
+                sub.add_css_class("caption");
+                sub.set_ellipsize(pango::EllipsizeMode::End);
+                text_col.append(&sub);
+                box_.append(&text_col);
+
+                let info_btn = gtk::Button::from_icon_name("dialog-information-symbolic");
+                info_btn.add_css_class("flat");
+                info_btn.add_css_class("grove-row-action");
+                info_btn.set_valign(gtk::Align::Center);
+                info_btn.set_tooltip_text(Some("View workspace tabs, panes, folders & commands"));
+                {
+                    let cb = self.on_info_doc.clone();
+                    let w = ws.clone();
+                    info_btn.connect_clicked(move |_| {
+                        cb(w.name.clone(), None, w.document.clone(), None);
+                    });
+                }
+                box_.append(&info_btn);
 
                 let open_btn = gtk::Button::from_icon_name("media-playback-start-symbolic");
                 open_btn.add_css_class("flat");
                 open_btn.add_css_class("grove-row-action");
+                open_btn.set_valign(gtk::Align::Center);
                 open_btn.set_tooltip_text(Some("Open workspace"));
                 {
                     let cb = self.on_open_workspace.clone();
-                    let n = name.clone();
+                    let n = ws.name.clone();
                     open_btn.connect_clicked(move |_| cb(n.clone()));
                 }
                 box_.append(&open_btn);
@@ -981,10 +1411,11 @@ impl RunningLayoutList {
                 let del_btn = gtk::Button::from_icon_name("user-trash-symbolic");
                 del_btn.add_css_class("flat");
                 del_btn.add_css_class("grove-row-action");
+                del_btn.set_valign(gtk::Align::Center);
                 del_btn.set_tooltip_text(Some("Delete workspace"));
                 {
                     let cb = self.on_delete_workspace.clone();
-                    let n = name.clone();
+                    let n = ws.name.clone();
                     del_btn.connect_clicked(move |_| cb(n.clone()));
                 }
                 box_.append(&del_btn);
@@ -1032,9 +1463,34 @@ impl RunningLayoutList {
         subtitle.set_ellipsize(pango::EllipsizeMode::End);
         subtitle.set_max_width_chars(18);
 
+        let (_sub, details) = summarize_layout_document(&item.document);
+        row.set_tooltip_text(Some(&format!(
+            "{} — {}\n\n{}",
+            item.name, item.subtitle, details
+        )));
+
         text.append(&title);
         text.append(&subtitle);
         box_.append(&text);
+
+        let info_btn = gtk::Button::from_icon_name("dialog-information-symbolic");
+        info_btn.add_css_class("flat");
+        info_btn.add_css_class("grove-row-action");
+        info_btn.set_valign(gtk::Align::Center);
+        info_btn.set_tooltip_text(Some("View running layout tabs, panes, folders & commands"));
+        {
+            let cb = self.on_info_doc.clone();
+            let it = item.clone();
+            info_btn.connect_clicked(move |_| {
+                cb(
+                    it.name.clone(),
+                    it.path.clone(),
+                    it.document.clone(),
+                    Some(it.id),
+                );
+            });
+        }
+        box_.append(&info_btn);
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");

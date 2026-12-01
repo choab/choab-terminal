@@ -324,3 +324,161 @@ fn layout_document_from_state_roundtrip() {
     let state = layouts::state_from_document(&document, None);
     assert_eq!(state["tabs"][0]["b"]["id"], "mon");
 }
+
+#[test]
+fn layout_accepts_brain_height_and_model_fields() {
+    let doc = json!({
+        "format": "choab-layout",
+        "version": 1,
+        "name": "no-brain-stack",
+        "commands": "skip",
+        "tabs": [{
+            "title": "services",
+            "brain": false,
+            "layout": {
+                "type": "split",
+                "orientation": "v",
+                "ratio": 0.5,
+                "a": {"type": "terminal", "id": "api", "cwd": "~", "height": 360, "model": "deepseek"},
+                "b": {"type": "terminal", "id": "web", "cwd": "~", "height": 420, "model": "muse"}
+            }
+        }]
+    });
+    let problems = layouts::validate(&doc);
+    assert!(problems.is_empty(), "{problems:?}");
+    let norm = layouts::normalise(&doc);
+    assert_eq!(norm["tabs"][0]["brain"], Value::Bool(false));
+    assert_eq!(norm["tabs"][0]["layout"]["a"]["height"], json!(360));
+    assert_eq!(norm["tabs"][0]["layout"]["a"]["model"], json!("deepseek"));
+    let state = layouts::state_from_document(&doc, None);
+    assert_eq!(state["tabs"][0]["b"]["height"], json!(420));
+    assert_eq!(state["tabs"][0]["b"]["model"], json!("muse"));
+}
+
+#[test]
+fn persistent_memory_and_task_model_routing_roundtrip() {
+    let dir = TempDir::new("mem-models");
+    let path = dir.path().join("config.json");
+    {
+        let mut cfg = Config::at(&path);
+        assert_eq!(cfg.get_bool("clean-mode"), true);
+        assert_eq!(cfg.get_bool("show-inline-checkpoints"), false);
+        assert_eq!(cfg.get_str("workspace-mode"), "terminals");
+        assert_eq!(cfg.get_str("agent-model-mode"), "auto");
+
+        // Auto-classification by task description
+        let ui_res = cfg.resolve_model_for_task("auto", "Polish GTK4 CSS and tabstrip UI", "webDev");
+        assert_eq!(ui_res.category, "ui");
+        assert_eq!(ui_res.id, "commandcode/meta/muse-ember");
+
+        let hard_res = cfg.resolve_model_for_task("auto", "Fix Rust PTY mutex concurrency parser", "coreDev");
+        assert_eq!(hard_res.category, "reasoning");
+        assert_eq!(hard_res.id, "antigravity/gemini-4-argon");
+
+        let fast_res = cfg.resolve_model_for_task("auto", "Update README docs and build script", "docDev");
+        assert_eq!(fast_res.category, "fast");
+        assert_eq!(fast_res.id, "commandcode/deepseek/deepseek-v4.1-flash");
+
+        // Custom task rule overrides auto-routing
+        cfg.set_task_rule(" Hotfix ", "glm");
+        let rule_res = cfg.resolve_model_for_task("auto", "Apply urgent hotfix to billing", "api");
+        assert_eq!(rule_res.id, "commandcode/z-ai/glm-5.3-flash");
+        assert!(rule_res.category.starts_with("rule:"));
+
+        // Remember pane height, model, and notes
+        cfg.remember_pane("viewDev", Some("muse"), Some(480), Some("ui"), Some("/tmp"));
+        cfg.set_memory_note("preferred-layout", "no-brain");
+        cfg.set("workspace-mode", json!("brain"));
+    }
+
+    // Reload from disk and verify persistence
+    let cfg = Config::at(&path);
+    assert_eq!(cfg.get_str("workspace-mode"), "brain");
+    assert_eq!(cfg.remembered_pane_height("viewDev"), Some(480));
+    assert_eq!(cfg.remembered_pane_model("viewDev").as_deref(), Some("muse"));
+    assert_eq!(cfg.get_memory_note("preferred-layout").as_deref(), Some("no-brain"));
+    // When task hint is empty, remembered pane model is used in auto mode
+    let rem_res = cfg.resolve_model_for_task("auto", "", "viewDev");
+    assert_eq!(rem_res.category, "remembered");
+    assert_eq!(rem_res.id, "commandcode/meta/muse-ember");
+}
+
+#[test]
+fn discover_pi_models_from_directory() {
+    let dir = TempDir::new("pi-dir");
+    std::fs::write(
+        dir.path().join("settings.json"),
+        json!({
+            "defaultProvider": "commandcode",
+            "defaultModel": "claude-sonnet-5-5",
+            "enabledModels": ["commandcode/claude-sonnet-5-5", "commandcode/deepseek/deepseek-v4.1-flash"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("models-store.json"),
+        json!({
+            "deepseek": {
+                "models": [{
+                    "id": "deepseek-flash",
+                    "name": "DeepSeek V4.1 Flash",
+                    "reasoning": true,
+                    "contextWindow": 1000000,
+                    "cost": {"input": 0.3, "output": 1.2}
+                }]
+            },
+            "antigravity": {
+                "models": [{
+                    "id": "claude-opus-5-5",
+                    "name": "Claude Opus 5.5",
+                    "reasoning": true,
+                    "contextWindow": 1000000,
+                    "cost": {"input": 5.0, "output": 25.0}
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let models = choab_core::config::discover_pi_models_at(dir.path());
+    assert!(!models.is_empty());
+    assert_eq!(models[0].id, "commandcode/claude-sonnet-5-5");
+    assert!(models[0].is_default);
+
+    let ds = models
+        .iter()
+        .find(|m| m.id == "commandcode/deepseek/deepseek-v4.1-flash")
+        .unwrap();
+    let opus = models
+        .iter()
+        .find(|m| m.id == "antigravity/claude-opus-5-5")
+        .unwrap();
+    // DeepSeek inherits real $0.30/$1.20 cost from models-store.json via canonical slug
+    assert!(!ds.cost_estimated);
+    assert!((ds.input_cost - 0.3).abs() < 1e-6);
+    assert_eq!(ds.price_tier, "$");
+    // Opus has higher raw efficacy, while DeepSeek has higher price-vs-efficacy value score
+    assert!(opus.efficacy > ds.efficacy);
+    assert!(ds.value_score > opus.value_score);
+}
+
+#[test]
+fn model_score_override_roundtrip() {
+    let dir = TempDir::new("score-override");
+    let path = dir.path().join("config.json");
+    let mut cfg = Config::at(&path);
+    cfg.set_model_score_override(
+        "antigravity/gemini-4-argon",
+        Some(97),
+        Some(0.5),
+        Some(2.0),
+        Some("custom rust reasoning"),
+    );
+    let reloaded = Config::at(&path);
+    let ov = reloaded.model_score_overrides();
+    let entry = ov.get("antigravity/gemini-4-argon").unwrap();
+    assert_eq!(entry["efficacy"], 97);
+    assert_eq!(entry["best_for"], "custom rust reasoning");
+}
+

@@ -45,6 +45,7 @@ pub fn show_preferences(
     });
 
     dialog.add(&state.build_appearance_page());
+    dialog.add(&state.build_agents_page());
     dialog.add(&state.build_editor_page());
     dialog.add(&state.build_shell_page());
     dialog.add(&state.build_layout_page());
@@ -300,8 +301,13 @@ impl PrefsState {
             "dim-unfocused",
         ));
         window_group.add(&self.switch_row(
+            "Clean terminal mode",
+            "Keep single terminals free of headers and hide the workflow bar until checkpoints exist",
+            "clean-mode",
+        ));
+        window_group.add(&self.switch_row(
             "Show bottom status bar",
-            "Live layout, pane count, working directory, theme switcher and zoom",
+            "Live layout, pane count, working directory, model router, theme switcher and zoom",
             "show-statusbar",
         ));
         window_group.add(&self.switch_row(
@@ -310,9 +316,9 @@ impl PrefsState {
             "show-workflow-bar",
         ));
         window_group.add(&self.switch_row(
-            "Synchronise subagent scrollback",
-            "Scrolling a pane back to a request or resolution scrolls sibling panes to the same step",
-            "sync-scroll",
+            "Inline checkpoint row highlights",
+            "Tint historical checkpoint lines in scrollback (never drawn over the cursor line)",
+            "show-inline-checkpoints",
         ));
 
         let font_row = adw::ActionRow::builder()
@@ -399,6 +405,124 @@ impl PrefsState {
             vec!["visual".into(), "none".into()],
             "bell",
         ));
+
+        page
+    }
+
+    fn build_agents_page(self: &Rc<Self>) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::builder()
+            .title("Agents & Models")
+            .icon_name("system-run-symbolic")
+            .build();
+
+        let layout_group = adw::PreferencesGroup::builder()
+            .title("Workspace & Sub-Agent Layout")
+            .description(
+                "Open pure terminals with no Brain panel, or use the two-zone Brain + Scrollable Sub-Agents layout. Drag the bottom border of any card to resize its height freely.",
+            )
+            .build();
+        page.add(&layout_group);
+
+        layout_group.add(&self.combo_row(
+            "Default multi-pane mode",
+            "Terminals Only: full-width scrollable terminals with no Brain · Brain + Sub-Agents: left coordinator + right sub-agents",
+            &[
+                "Terminals Only (No Brain)".into(),
+                "Brain + Sub-Agents".into(),
+            ],
+            vec!["terminals".into(), "brain".into()],
+            "workspace-mode",
+        ));
+        layout_group.add(&self.spin_row(
+            "Default scrollable card height",
+            "Initial height in pixels for scrollable terminal / sub-agent cards (drag any card's bottom edge to resize)",
+            "subagent-height",
+            140.0,
+            1200.0,
+            20.0,
+            0,
+        ));
+
+        let models_group = adw::PreferencesGroup::builder()
+            .title("Pi Model Routing & Auto-Mode")
+            .description(
+                "Discovered from ~/.pi/agent/ and persisted in ~/.config/choab-terminal/config.json. Auto-Mode routes tasks to the right model automatically.",
+            )
+            .build();
+        page.add(&models_group);
+
+        models_group.add(&self.combo_row(
+            "Model selection mode",
+            "Auto: route by task category & Pi models · Pi Default: use ~/.pi/agent/settings.json defaultModel · Manual: use role overrides",
+            &[
+                "Auto (Task Category + Pi Models)".into(),
+                "Pi Default Model".into(),
+                "Manual Role Overrides".into(),
+            ],
+            vec!["auto".into(), "pi-default".into(), "manual".into()],
+            "agent-model-mode",
+        ));
+
+        let discovered = self.config.borrow().discover_pi_models_scored();
+        let build_model_choices = |include_auto: bool, current: &str| -> (Vec<String>, Vec<String>) {
+            let mut labels = Vec::new();
+            let mut values = Vec::new();
+            if include_auto {
+                labels.push("Auto (smart fallback / Pi default)".to_string());
+                values.push("auto".to_string());
+            }
+            for m in &discovered {
+                let tag = if m.is_default { " ★" } else { "" };
+                let est = if m.cost_estimated { "~" } else { "" };
+                labels.push(format!(
+                    "{}{}  ·  Eff {}% / Val {}% ({}${:.2}/${:.2})  ·  {}",
+                    m.label, tag, m.efficacy, m.value_score, est, m.input_cost, m.output_cost, m.id
+                ));
+                values.push(m.id.clone());
+            }
+            if !current.is_empty() && !values.iter().any(|v| v == current) {
+                labels.push(format!("{current} (custom)"));
+                values.push(current.to_string());
+            }
+            (labels, values)
+        };
+
+        for (title, subtitle, key, include_auto) in [
+            (
+                "Fast & mechanical tasks",
+                "Boilerplate, docs, build scripts, quick fixes (role: fast)",
+                "model-fast",
+                true,
+            ),
+            (
+                "UI, frontend & product polish",
+                "GTK4, CSS, web components, visual design and UX (role: ui)",
+                "model-ui",
+                true,
+            ),
+            (
+                "Hard reasoning & architecture",
+                "Rust core, parsers, concurrency, algorithms and complex debugging (role: reasoning)",
+                "model-reasoning",
+                true,
+            ),
+            (
+                "Testing, QA & review",
+                "Test suites, verification, audits and diff review (role: review)",
+                "model-review",
+                true,
+            ),
+            (
+                "Default fallback model",
+                "Used when a task does not match a specialized category (role: default)",
+                "model-default",
+                true,
+            ),
+        ] {
+            let cur = self.config.borrow().get_str(key);
+            let (labels, values) = build_model_choices(include_auto, &cur);
+            models_group.add(&self.combo_row(title, subtitle, &labels, values, key));
+        }
 
         page
     }
@@ -493,9 +617,62 @@ impl PrefsState {
         page.add(&session);
         session.add(&self.switch_row(
             "Restore the last session on start",
-            "Reopen the tabs and panes you had when Grove closed",
+            "Reopen the tabs and panes you had when Choab Terminal closed",
             "restore-session",
         ));
+
+        let storage = adw::PreferencesGroup::builder()
+            .title("App files and storage")
+            .description("Every layout, workspace, setting, theme and sub-agent relay file lives on your disk here.")
+            .build();
+        page.add(&storage);
+
+        let add_path_row = |title: &str, path: std::path::PathBuf, open_dir: std::path::PathBuf| {
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(path.display().to_string())
+                .subtitle_selectable(true)
+                .build();
+
+            let copy_btn = gtk::Button::from_icon_name("edit-copy-symbolic");
+            copy_btn.set_valign(gtk::Align::Center);
+            copy_btn.add_css_class("flat");
+            copy_btn.set_tooltip_text(Some("Copy full path"));
+            {
+                let full = path.display().to_string();
+                copy_btn.connect_clicked(move |_| {
+                    if let Some(d) = gtk::gdk::Display::default() {
+                        d.clipboard().set_text(&full);
+                    }
+                });
+            }
+            row.add_suffix(&copy_btn);
+
+            let open_btn = gtk::Button::from_icon_name("folder-open-symbolic");
+            open_btn.set_valign(gtk::Align::Center);
+            open_btn.add_css_class("flat");
+            open_btn.set_tooltip_text(Some("Open folder in file manager"));
+            open_btn.connect_clicked(move |_| {
+                let _ = std::fs::create_dir_all(&open_dir);
+                let uri = gio::File::for_path(&open_dir).uri();
+                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+            });
+            row.add_suffix(&open_btn);
+            storage.add(&row);
+        };
+
+        let layouts_dir = choab_core::layouts::default_dir();
+        add_path_row("Saved layout files", layouts_dir.clone(), layouts_dir);
+        let cfg_file = choab_core::config::config_file();
+        add_path_row(
+            "Config, workspaces & history",
+            cfg_file,
+            choab_core::config::config_dir(),
+        );
+        let themes_file = choab_core::themes::user_themes_path();
+        add_path_row("User themes", themes_file, choab_core::config::config_dir());
+        let rt_dir = crate::paths::runtime_dir();
+        add_path_row("Runtime & sub-agent relay", rt_dir.clone(), rt_dir);
 
         page
     }

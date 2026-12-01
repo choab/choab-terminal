@@ -26,9 +26,32 @@ use vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use choab_core::themes::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+    OuterLeft,
+    OuterRight,
+    OuterTop,
+    OuterBottom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TermAction {
     AddSubagent,
     PromoteToBrain,
+    MoveUp,
+    MoveDown,
+    MoveToNewTab,
+    MoveToTabChooser,
+    DropPaneOnPane {
+        source_id: String,
+        target_id: String,
+        edge: DropEdge,
+    },
+    StopProcess,
     SplitRight,
     SplitDown,
     ClosePane,
@@ -270,24 +293,33 @@ pub(crate) struct TermState {
     on_bell: RefCell<Option<Rc<dyn Fn()>>>,
     on_focus: RefCell<Option<Rc<dyn Fn()>>>,
     on_action: RefCell<Option<Rc<dyn Fn(TermAction)>>>,
-    on_scroll_sync: RefCell<Option<Rc<dyn Fn(Option<String>, Option<u64>, bool)>>>,
     on_marker_added: RefCell<Option<Rc<dyn Fn(WorkflowMarker)>>>,
     markers: RefCell<Vec<WorkflowMarker>>,
     time_anchors: RefCell<Vec<(i32, u64)>>,
     last_scanned_abs: Cell<i32>,
     active_sync_step: RefCell<Option<String>>,
-    syncing_scroll: Cell<bool>,
     last_title: RefCell<String>,
     last_size: Cell<(usize, usize)>,
     created_at: std::time::Instant,
     selection: RefCell<Option<((usize, usize), (usize, usize))>>,
     drag_origin: Cell<(f64, f64)>,
+    /// Last copy/paste/OSC 52 text, used to answer OSC 52 clipboard queries
+    /// synchronously (GTK clipboard reads are async).
+    clipboard_cache: RefCell<String>,
+    /// Cell under the pointer, in (row, col) order like `pixel_to_cell`.
+    pointer_cell: Cell<(usize, usize)>,
+    /// A left button press was forwarded to a mouse-reporting application.
+    mouse_down: Cell<bool>,
     scroll_acc: Cell<f64>,
     scrubbing_minimap: Cell<bool>,
     updating_scrollbar: Cell<bool>,
     scroll_adj: gtk::Adjustment,
     vscrollbar: gtk::Scrollbar,
     is_subagent: Cell<bool>,
+    show_inline_checkpoints: Cell<bool>,
+    clean_mode: Cell<bool>,
+    exited_fired: Cell<bool>,
+    hover_drop_edge: Cell<Option<DropEdge>>,
 }
 
 impl TermState {
@@ -405,6 +437,69 @@ impl TermState {
         }
     }
 
+    /// Paste text into the PTY, honouring bracketed-paste mode (DECSET 2004).
+    ///
+    /// Without the `ESC [ 200 ~ … ESC [ 201 ~` bracket, every newline reaches the
+    /// application as a plain Enter: TUIs such as pi then submit each pasted row
+    /// instead of showing one `[paste #1 +N lines]` marker.
+    fn paste(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let bracketed = self
+            .term
+            .lock_unfair()
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE);
+        self.write(paste_payload(text, bracketed).into_bytes());
+    }
+
+    /// The application's mouse-tracking mode, when it wants pointer events.
+    fn mouse_mode(&self) -> Option<TermMode> {
+        let mode = *self.term.lock_unfair().mode();
+        mode.intersects(TermMode::MOUSE_MODE).then_some(mode)
+    }
+
+    /// Encode one xterm mouse report (SGR 1006 when negotiated, legacy X10 otherwise).
+    fn write_mouse(
+        &self,
+        mode: TermMode,
+        button: u16,
+        mods: gdk::ModifierType,
+        cell: (usize, usize),
+        release: bool,
+    ) {
+        let (row, col) = cell;
+        let (cols, rows) = self.last_size.get();
+        let x = col.saturating_add(1).min(cols.max(1));
+        let y = row.saturating_add(1).min(rows.max(1));
+        let mut code = button;
+        if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+            code += 4;
+        }
+        if mods.contains(gdk::ModifierType::ALT_MASK) {
+            code += 8;
+        }
+        if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+            code += 16;
+        }
+        let bytes = if mode.contains(TermMode::SGR_MOUSE) {
+            let terminator = if release { 'm' } else { 'M' };
+            format!("\x1b[<{code};{x};{y}{terminator}").into_bytes()
+        } else {
+            let b = if release { 3 } else { code };
+            vec![
+                0x1b,
+                b'[',
+                b'M',
+                (32 + b).min(255) as u8,
+                ((32 + x) as u16).min(255) as u8,
+                ((32 + y) as u16).min(255) as u8,
+            ]
+        };
+        self.write(bytes);
+    }
+
     fn write(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
@@ -500,52 +595,10 @@ impl TermState {
         newly_added
     }
 
+    /// Refresh the scrollbar after the user scrolled. Panes no longer mirror each
+    /// other's scrollback: every terminal in a tab scrolls on its own.
     fn emit_user_scroll(&self) {
         self.sync_scrollbar();
-        if self.syncing_scroll.get() {
-            return;
-        }
-        let (offset, hist, rows) = {
-            let term = self.term.lock_unfair();
-            (
-                term.grid().display_offset() as i32,
-                term.grid().history_size() as i32,
-                self.last_size.get().1 as i32,
-            )
-        };
-        if offset <= 0 {
-            *self.active_sync_step.borrow_mut() = None;
-            if let Some(cb) = self.on_scroll_sync.borrow().clone() {
-                cb(None, None, true);
-            }
-            return;
-        }
-        let top_abs = (hist - offset).max(0);
-        let mid_abs = top_abs + (rows / 3).max(1);
-
-        // Find closest workflow marker in or near viewport
-        let matched_step = {
-            let markers = self.markers.borrow();
-            markers
-                .iter()
-                .filter(|m| m.abs_line >= top_abs - 3 && m.abs_line <= top_abs + rows)
-                .min_by_key(|m| (m.abs_line - top_abs).abs())
-                .map(|m| m.step_id.clone())
-        };
-        *self.active_sync_step.borrow_mut() = matched_step.clone();
-
-        // Find timestamp at top_abs/mid_abs
-        let matched_ts = {
-            let anchors = self.time_anchors.borrow();
-            anchors
-                .iter()
-                .min_by_key(|(abs_l, _)| (*abs_l - mid_abs).abs())
-                .map(|(_, ts)| *ts)
-        };
-
-        if let Some(cb) = self.on_scroll_sync.borrow().clone() {
-            cb(matched_step, matched_ts, false);
-        }
     }
 
     fn sync_scrollbar(&self) {
@@ -781,6 +834,7 @@ pub struct TerminalWidget {
     pub pane_box: gtk::Box,
     pub pane_header: gtk::Box,
     pub term_body: gtk::Box,
+    pub resize_bar: gtk::Box,
     collapse_btn: gtk::Button,
     height_btn: gtk::Button,
     promote_btn: gtk::Button,
@@ -789,15 +843,22 @@ pub struct TerminalWidget {
     pane_cwd_label: gtk::Label,
     pane_status_label: gtk::Label,
     pub id: RefCell<String>,
+    pub alias: RefCell<String>,
+    pub spawn_id: String,
+    pub creator_pane: RefCell<String>,
     pub cwd: RefCell<PathBuf>,
     pub command: RefCell<String>,
     pub mode: RefCell<String>,
     pub theme: RefCell<String>,
+    pub model: RefCell<String>,
     pub status_caption: RefCell<String>,
     pub child_pid: Cell<Option<u32>>,
     pub is_subagent: Cell<bool>,
+    pub is_brain_pane: Cell<bool>,
     pub collapsed: Cell<bool>,
     pub card_height: Cell<i32>,
+    pub custom_height: Cell<bool>,
+    on_height_changed: RefCell<Option<Rc<dyn Fn(i32)>>>,
     state: Rc<TermState>,
 }
 
@@ -813,7 +874,7 @@ impl TerminalWidget {
         on_zoom: Rc<dyn Fn(i32)>,
     ) -> Rc<TerminalWidget> {
         Self::new_with_command(
-            cwd, font, shell, palette, id, scrollback, "", "skip", true, on_zoom,
+            cwd, font, shell, palette, id, None, None, scrollback, "", "skip", true, on_zoom,
         )
     }
 
@@ -824,6 +885,8 @@ impl TerminalWidget {
         shell: Option<&str>,
         palette: Palette,
         id: &str,
+        tab_id: Option<usize>,
+        creator_pane: Option<&str>,
         scrollback: usize,
         command: &str,
         mode: &str,
@@ -878,8 +941,25 @@ impl TerminalWidget {
         term_body.append(&area);
         term_body.append(&vscrollbar);
 
+        let resize_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        resize_bar.add_css_class("grove-pane-resize-handle");
+        resize_bar.set_hexpand(true);
+        resize_bar.set_halign(gtk::Align::Fill);
+        resize_bar.set_cursor_from_name(Some("ns-resize"));
+        resize_bar.set_tooltip_text(Some(
+            "Drag to extend or shrink height (double-click to toggle tall/normal)",
+        ));
+        resize_bar.set_visible(false);
+        let resize_grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        resize_grip.add_css_class("grove-pane-resize-grip");
+        resize_grip.set_halign(gtk::Align::Center);
+        resize_grip.set_valign(gtk::Align::Center);
+        resize_grip.set_hexpand(true);
+        resize_bar.append(&resize_grip);
+
         pane_box.append(&pane_header);
         pane_box.append(&term_body);
+        pane_box.append(&resize_bar);
 
         let ctx = area.pango_context();
         let (family, size) = split_font(font);
@@ -922,24 +1002,29 @@ impl TerminalWidget {
             on_bell: RefCell::new(None),
             on_focus: RefCell::new(None),
             on_action: RefCell::new(None),
-            on_scroll_sync: RefCell::new(None),
             on_marker_added: RefCell::new(None),
             markers: RefCell::new(Vec::new()),
             time_anchors: RefCell::new(Vec::new()),
             last_scanned_abs: Cell::new(0),
             active_sync_step: RefCell::new(None),
-            syncing_scroll: Cell::new(false),
             last_title: RefCell::new(String::new()),
             last_size: Cell::new((80, 24)),
             created_at: std::time::Instant::now(),
             selection: RefCell::new(None),
             drag_origin: Cell::new((0.0, 0.0)),
+            clipboard_cache: RefCell::new(String::new()),
+            pointer_cell: Cell::new((0, 0)),
+            mouse_down: Cell::new(false),
             scroll_acc: Cell::new(0.0),
             scrubbing_minimap: Cell::new(false),
             updating_scrollbar: Cell::new(false),
             scroll_adj: scroll_adj.clone(),
             vscrollbar: vscrollbar.clone(),
             is_subagent: Cell::new(false),
+            show_inline_checkpoints: Cell::new(false),
+            clean_mode: Cell::new(true),
+            exited_fired: Cell::new(false),
+            hover_drop_edge: Cell::new(None),
         });
         area.set_state(state.clone());
 
@@ -1005,13 +1090,23 @@ impl TerminalWidget {
         // Wire pane header action buttons
         for (icon, tooltip, action) in [
             (
-                "list-add-symbolic",
-                "Add a new Sub-Agent to the scrollable panel (Ctrl+Shift+D)",
-                TermAction::AddSubagent,
+                "view-dual-symbolic",
+                "Split Right (Horizontal — Ctrl+Shift+D)",
+                TermAction::SplitRight,
+            ),
+            (
+                "view-paged-symbolic",
+                "Split Below (Vertical — Ctrl+Shift+E)",
+                TermAction::SplitDown,
+            ),
+            (
+                "tab-new-symbolic",
+                "Move this pane to another tab or a new tab… (or drag header onto a tab or pane edge)",
+                TermAction::MoveToTabChooser,
             ),
             (
                 "document-edit-symbolic",
-                "Edit Terminal ID / Theme…",
+                "Edit Terminal ID / Model / Theme…",
                 TermAction::EditMeta,
             ),
             (
@@ -1029,7 +1124,7 @@ impl TerminalWidget {
             btn.connect_clicked(move |_| {
                 let cb = st.on_action.borrow().clone();
                 if let Some(cb) = cb {
-                    cb(action);
+                    cb(action.clone());
                 }
             });
             pane_header.append(&btn);
@@ -1062,6 +1157,18 @@ impl TerminalWidget {
         tty_options.env.insert("COLORTERM".into(), "truecolor".into());
         tty_options.env.insert("CHOAB_TERMINAL".into(), "1".into());
         tty_options.env.insert("CHOAB_PANE_ID".into(), id.to_string());
+        if let Some(tid) = tab_id {
+            tty_options.env.insert("CHOAB_TAB_ID".into(), tid.to_string());
+        }
+        let clean_creator = creator_pane.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(cp) = clean_creator {
+            tty_options
+                .env
+                .insert("CHOAB_CREATOR_PANE".into(), cp.to_string());
+            tty_options
+                .env
+                .insert("CHOAB_BRAIN_PANE".into(), cp.to_string());
+        }
         tty_options.env.insert("GROVE".into(), "1".into());
         if let Ok(exe) = std::env::current_exe() {
             let exe_str = exe.to_string_lossy().to_string();
@@ -1120,6 +1227,7 @@ impl TerminalWidget {
             pane_box,
             pane_header,
             term_body,
+            resize_bar: resize_bar.clone(),
             collapse_btn: collapse_btn.clone(),
             height_btn: height_btn.clone(),
             promote_btn,
@@ -1128,19 +1236,26 @@ impl TerminalWidget {
             pane_cwd_label,
             pane_status_label,
             id: RefCell::new(id.into()),
+            alias: RefCell::new(id.into()),
+            spawn_id: id.into(),
+            creator_pane: RefCell::new(clean_creator.unwrap_or("").into()),
             cwd: RefCell::new(cwd.to_path_buf()),
             command: RefCell::new(command.to_string()),
             mode: RefCell::new(mode.into()),
             theme: RefCell::new(String::new()),
+            model: RefCell::new(String::new()),
             status_caption: RefCell::new(String::new()),
             child_pid: Cell::new(child_pid),
             is_subagent: Cell::new(false),
+            is_brain_pane: Cell::new(false),
             collapsed: Cell::new(false),
             card_height: Cell::new(280),
+            custom_height: Cell::new(false),
+            on_height_changed: RefCell::new(None),
             state: state.clone(),
         });
 
-        // Wire sub-agent card collapse/expand and height cycle buttons
+        // Wire sub-agent card collapse/expand, height cycle, and smooth drag-to-resize handle
         {
             let weak_w = Rc::downgrade(&widget);
             collapse_btn.connect_clicked(move |btn| {
@@ -1148,6 +1263,7 @@ impl TerminalWidget {
                 let next = !w.collapsed.get();
                 w.collapsed.set(next);
                 w.term_body.set_visible(!next);
+                w.resize_bar.set_visible(!next && w.is_subagent.get());
                 btn.set_icon_name(if next {
                     "pan-end-symbolic"
                 } else {
@@ -1162,18 +1278,98 @@ impl TerminalWidget {
             height_btn.connect_clicked(move |_| {
                 let Some(w) = weak_w.upgrade() else { return };
                 let cur = w.card_height.get();
-                let next = if cur < 240 {
-                    290
-                } else if cur < 360 {
+                let next = if cur < 230 {
+                    280
+                } else if cur < 350 {
                     440
+                } else if cur < 520 {
+                    640
                 } else {
-                    210
+                    200
                 };
-                w.card_height.set(next);
-                if !w.collapsed.get() && w.is_subagent.get() {
-                    w.pane_box.set_height_request(next);
+                w.set_card_height(next, true);
+                let cb = w.on_height_changed.borrow().clone();
+                if let Some(cb) = cb {
+                    cb(next);
                 }
             });
+        }
+        {
+            let weak_w = Rc::downgrade(&widget);
+            let drag = gtk::GestureDrag::new();
+            drag.set_button(1);
+            drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let origin_xy = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
+            let height_offset = Rc::new(Cell::new(0.0_f64));
+            {
+                let weak_w = weak_w.clone();
+                let origin_xy = origin_xy.clone();
+                let height_offset = height_offset.clone();
+                drag.connect_drag_begin(move |gesture, x, y| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    origin_xy.set((x, y));
+                    let Some(w) = weak_w.upgrade() else { return };
+                    w.pane_box.add_css_class("resizing");
+                    let cur_h = w.pane_box.height().max(w.card_height.get()).max(120) as f64;
+                    if let Some(pt) = w
+                        .resize_bar
+                        .compute_point(&w.pane_box, &graphene::Point::new(x as f32, y as f32))
+                    {
+                        height_offset.set(cur_h - (pt.y() as f64));
+                    } else {
+                        height_offset.set(0.0);
+                    }
+                });
+            }
+            {
+                let weak_w = weak_w.clone();
+                let origin_xy = origin_xy.clone();
+                let height_offset = height_offset.clone();
+                drag.connect_drag_update(move |_gesture, dx, dy| {
+                    let Some(w) = weak_w.upgrade() else { return };
+                    let (ox, oy) = origin_xy.get();
+                    if let Some(pt) = w.resize_bar.compute_point(
+                        &w.pane_box,
+                        &graphene::Point::new((ox + dx) as f32, (oy + dy) as f32),
+                    ) {
+                        let desired = ((pt.y() as f64) + height_offset.get()).round() as i32;
+                        let clamped = desired.clamp(110, 2200);
+                        w.set_card_height(clamped, true);
+                    }
+                });
+            }
+            {
+                let weak_w = weak_w.clone();
+                drag.connect_drag_end(move |_gesture, _dx, _dy| {
+                    let Some(w) = weak_w.upgrade() else { return };
+                    w.pane_box.remove_css_class("resizing");
+                    let final_h = w.card_height.get();
+                    let cb = w.on_height_changed.borrow().clone();
+                    if let Some(cb) = cb {
+                        cb(final_h);
+                    }
+                });
+            }
+            resize_bar.add_controller(drag);
+
+            let dbl_click = gtk::GestureClick::new();
+            dbl_click.set_button(1);
+            let weak_w2 = Rc::downgrade(&widget);
+            dbl_click.connect_pressed(move |gesture, n_press, _x, _y| {
+                if n_press == 2 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    if let Some(w) = weak_w2.upgrade() {
+                        let cur = w.card_height.get();
+                        let next = if cur < 420 { 560 } else { 280 };
+                        w.set_card_height(next, true);
+                        let cb = w.on_height_changed.borrow().clone();
+                        if let Some(cb) = cb {
+                            cb(next);
+                        }
+                    }
+                }
+            });
+            resize_bar.add_controller(dbl_click);
         }
 
         // Write initial mirror file immediately so CLI / extension pane discovery
@@ -1223,6 +1419,47 @@ impl TerminalWidget {
                             }
                         }
                         Event::PtyWrite(text) => state.write(text.into_bytes()),
+                        // OSC 52: the app asked us to put text on the system clipboard.
+                        Event::ClipboardStore(_, text) => {
+                            *state.clipboard_cache.borrow_mut() = text.clone();
+                            if let Some(display) = gdk::Display::default() {
+                                display.clipboard().set_text(&text);
+                            }
+                        }
+                        // OSC 52 query: answer from the last text we copied (reads are async).
+                        Event::ClipboardLoad(_, formatter) => {
+                            let text = state.clipboard_cache.borrow().clone();
+                            let reply = formatter(&text);
+                            if !reply.is_empty() {
+                                state.write(reply.into_bytes());
+                            }
+                        }
+                        // OSC 10/11/12: report palette colours so TUIs can adapt.
+                        Event::ColorRequest(index, formatter) => {
+                            let palette = state.palette.borrow().clone();
+                            let color = match index {
+                                i @ 0..=15 => palette.colors[i],
+                                256 => palette.bg,
+                                _ => palette.fg,
+                            };
+                            let rgb = Rgb {
+                                r: (color.red() * 255.0).round() as u8,
+                                g: (color.green() * 255.0).round() as u8,
+                                b: (color.blue() * 255.0).round() as u8,
+                            };
+                            state.write(formatter(rgb).into_bytes());
+                        }
+                        // CSI 18 t: report the text area size in cells.
+                        Event::TextAreaSizeRequest(formatter) => {
+                            let (cols, rows) = state.last_size.get();
+                            let size = WindowSize {
+                                num_lines: rows as u16,
+                                num_cols: cols as u16,
+                                cell_width: state.cell_w.get().round() as u16,
+                                cell_height: state.cell_h.get().round() as u16,
+                            };
+                            state.write(formatter(size).into_bytes());
+                        }
                         Event::Title(title) => {
                             *state.last_title.borrow_mut() = title.clone();
                             w.refresh_header_labels();
@@ -1246,8 +1483,13 @@ impl TerminalWidget {
                     }
                     area.queue_draw();
                     state.sync_scrollbar();
-                    if last_mirror.elapsed() >= std::time::Duration::from_millis(80) {
-                        last_mirror = std::time::Instant::now();
+                }
+                if last_mirror.elapsed() >= std::time::Duration::from_millis(80) {
+                    last_mirror = std::time::Instant::now();
+                    if !state.exited_fired.get() && w.is_process_dead() {
+                        exited = true;
+                    }
+                    if redraw {
                         w.refresh_header_labels();
                         if let Some(text) = state.try_read_tail_inner(2000) {
                             let id_now = state.id.borrow().clone();
@@ -1258,11 +1500,14 @@ impl TerminalWidget {
                         }
                     }
                 }
-                if exited {
+                if exited && !state.exited_fired.get() {
+                    state.exited_fired.set(true);
+                    w.shutdown();
                     let cb = state.on_exit.borrow().clone();
                     if let Some(cb) = cb {
                         cb();
                     }
+                    return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
             });
@@ -1289,6 +1534,7 @@ impl TerminalWidget {
 
         install_input_handlers(&widget, on_zoom);
         install_selection_and_menu(&widget);
+        install_pane_drag_and_drop(&widget);
 
         if !command.trim().is_empty() && (mode == "type" || (mode == "run" && keep_open)) {
             let payload = if mode == "run" {
@@ -1304,6 +1550,22 @@ impl TerminalWidget {
 
     pub fn id(&self) -> String {
         self.id.borrow().clone()
+    }
+
+    pub fn alias(&self) -> String {
+        let a = self.alias.borrow().clone();
+        if a.is_empty() {
+            self.id()
+        } else {
+            a
+        }
+    }
+
+    pub fn set_alias(&self, alias: &str) {
+        let trimmed = alias.trim();
+        if !trimmed.is_empty() {
+            *self.alias.borrow_mut() = trimmed.to_string();
+        }
     }
 
     pub fn set_id(&self, new_id: &str) {
@@ -1341,8 +1603,6 @@ impl TerminalWidget {
         let id = self.id.borrow().clone();
         let display_id = if id.is_empty() {
             "term".to_string()
-        } else if !self.is_subagent.get() {
-            format!("👑 {id}")
         } else {
             id
         };
@@ -1351,13 +1611,25 @@ impl TerminalWidget {
         self.pane_cwd_label.set_text(&pretty_path(&cwd));
 
         let status = self.status_caption.borrow().clone();
+        let model = self.model.borrow().clone();
         for cls in ["working", "done", "blocked"] {
             self.pane_dot.remove_css_class(cls);
         }
-        if status.is_empty() {
+        let badge_text = if !status.is_empty() {
+            status.clone()
+        } else if !model.is_empty() {
+            model
+                .rsplit('/')
+                .next()
+                .unwrap_or(&model)
+                .to_string()
+        } else {
+            String::new()
+        };
+        if badge_text.is_empty() {
             self.pane_status_label.set_visible(false);
         } else {
-            self.pane_status_label.set_text(&status);
+            self.pane_status_label.set_text(&badge_text);
             self.pane_status_label.set_visible(true);
             let lower = status.to_lowercase();
             if lower.contains("done") || lower.contains("green") {
@@ -1370,17 +1642,43 @@ impl TerminalWidget {
         }
     }
 
+    pub fn set_card_height(&self, height: i32, is_custom: bool) {
+        let clamped = height.clamp(110, 2200);
+        self.card_height.set(clamped);
+        if is_custom {
+            self.custom_height.set(true);
+        }
+        if self.is_subagent.get() && !self.collapsed.get() {
+            self.pane_box.set_height_request(clamped);
+        }
+    }
+
+    pub fn effective_card_height(&self) -> i32 {
+        if self.collapsed.get() {
+            32
+        } else {
+            self.card_height.get().max(110)
+        }
+    }
+
+    pub fn connect_height_changed(&self, callback: Rc<dyn Fn(i32)>) {
+        *self.on_height_changed.borrow_mut() = Some(callback);
+    }
+
     pub fn set_subagent_role(&self, is_subagent: bool, default_height: i32) {
         self.is_subagent.set(is_subagent);
         self.state.is_subagent.set(is_subagent);
         self.collapse_btn.set_visible(is_subagent);
         self.height_btn.set_visible(is_subagent);
         self.promote_btn.set_visible(is_subagent);
+        self.resize_bar
+            .set_visible(is_subagent && !self.collapsed.get());
         if is_subagent {
-            if default_height > 100 {
+            if default_height > 100 && !self.custom_height.get() {
                 self.card_height.set(default_height);
             }
-            self.pane_box.set_vexpand(false);
+            self.pane_box.set_vexpand(!self.collapsed.get());
+            self.pane_box.set_hexpand(true);
             let h = if self.collapsed.get() {
                 32
             } else {
@@ -1390,7 +1688,9 @@ impl TerminalWidget {
         } else {
             self.collapsed.set(false);
             self.term_body.set_visible(true);
+            self.resize_bar.set_visible(false);
             self.pane_box.set_vexpand(true);
+            self.pane_box.set_hexpand(true);
             self.pane_box.set_height_request(-1);
         }
         self.refresh_header_labels();
@@ -1398,13 +1698,17 @@ impl TerminalWidget {
 
     pub fn update_pane_chrome(&self, is_split: bool, header_mode: &str, pane_gap: i32) {
         let id = self.id.borrow().clone();
-        let custom_id = !id.is_empty()
-            && !(id.starts_with('t') && id[1..].chars().all(|c| c.is_ascii_digit()));
-        let has_status = !self.status_caption.borrow().is_empty();
+        let auto_id = id.is_empty()
+            || id == "main"
+            || id == "brain"
+            || (id.starts_with('t') && id[1..].chars().all(|c| c.is_ascii_digit()));
+        let custom_id = !auto_id;
+        let has_status =
+            !self.status_caption.borrow().is_empty() || !self.model.borrow().is_empty();
         let show_header = match header_mode {
             "always" => true,
             "never" => self.is_subagent.get(),
-            _ => is_split || self.is_subagent.get() || custom_id || has_status,
+            _ => is_split || self.is_subagent.get() || (custom_id && is_split) || has_status,
         };
         self.pane_header.set_visible(show_header);
 
@@ -1449,23 +1753,96 @@ impl TerminalWidget {
         self.cwd.borrow().clone()
     }
 
-    pub fn is_busy(&self) -> bool {
+    pub fn is_process_dead(&self) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(pid) = self.child_pid.get() {
-            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                if let Some(after_comm) = stat.rsplit_once(')') {
-                    let fields: Vec<&str> = after_comm.1.split_whitespace().collect();
-                    if let Some(tpgid_str) = fields.get(5) {
-                        if let Ok(tpgid) = tpgid_str.parse::<i64>() {
-                            if tpgid > 0 && tpgid != pid as i64 {
-                                return true;
-                            }
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return true,
+                Ok(stat) => {
+                    if let Some(after_comm) = stat.rsplit_once(')') {
+                        let state_ch = after_comm.1.trim_start().chars().next().unwrap_or('S');
+                        if state_ch == 'Z' || state_ch == 'X' {
+                            return true;
                         }
                     }
                 }
             }
         }
         false
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.foreground_process_info().0
+    }
+
+    /// Return `(is_busy, process_name, cmdline)` for the foreground command running in this terminal.
+    pub fn foreground_process_info(&self) -> (bool, String, String) {
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.child_pid.get() {
+            let mut fg_pid: Option<i64> = None;
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if let Some(after_comm) = stat.rsplit_once(')') {
+                    let fields: Vec<&str> = after_comm.1.split_whitespace().collect();
+                    if let Some(tpgid_str) = fields.get(5) {
+                        if let Ok(tpgid) = tpgid_str.parse::<i64>() {
+                            if tpgid > 0 && tpgid != pid as i64 {
+                                fg_pid = Some(tpgid);
+                            }
+                        }
+                    }
+                }
+            }
+            if fg_pid.is_none() {
+                if let Ok(children) =
+                    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+                {
+                    if let Some(first_child) = children
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<i64>().ok())
+                    {
+                        fg_pid = Some(first_child);
+                    }
+                }
+            }
+            if let Some(target_pid) = fg_pid {
+                let comm = std::fs::read_to_string(format!("/proc/{target_pid}/comm"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let cmdline = std::fs::read(format!("/proc/{target_pid}/cmdline"))
+                    .map(|bytes| {
+                        bytes
+                            .split(|&b| b == 0)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| String::from_utf8_lossy(s).to_string())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if !comm.is_empty() || !cmdline.is_empty() {
+                    let short_cmd: String = cmdline.chars().take(120).collect();
+                    return (
+                        true,
+                        if comm.is_empty() {
+                            "running".into()
+                        } else {
+                            comm
+                        },
+                        short_cmd,
+                    );
+                }
+                return (true, "running".into(), String::new());
+            }
+        }
+        (false, "idle".into(), String::new())
+    }
+
+    /// Send Ctrl+C (`\x03`) to interrupt a running foreground process (e.g. Node.js, Java, cargo).
+    pub fn send_interrupt(&self) {
+        self.state.write(vec![0x03]);
     }
 
     pub fn apply_config(&self, config: &choab_core::config::Config) {
@@ -1493,6 +1870,10 @@ impl TerminalWidget {
         self.state.cursor_shape.set(shape);
         self.state.cursor_blink.set(blink);
         self.state.line_height.set(line_height);
+        self.state
+            .show_inline_checkpoints
+            .set(config.get_bool("show-inline-checkpoints"));
+        self.state.clean_mode.set(config.get_bool("clean-mode"));
         *self.state.bell_mode.borrow_mut() = bell;
 
         let override_theme = self.theme.borrow().clone();
@@ -1563,6 +1944,16 @@ impl TerminalWidget {
         if !theme.is_empty() {
             node["theme"] = theme.into();
         }
+        let model = self.model.borrow().clone();
+        if !model.is_empty() {
+            node["model"] = model.into();
+        }
+        if self.custom_height.get() || self.is_subagent.get() {
+            let h = self.card_height.get();
+            if h >= 110 {
+                node["height"] = h.into();
+            }
+        }
         node
     }
 
@@ -1584,13 +1975,6 @@ impl TerminalWidget {
 
     pub fn connect_action(&self, callback: Rc<dyn Fn(TermAction)>) {
         *self.state.on_action.borrow_mut() = Some(callback);
-    }
-
-    pub fn connect_scroll_sync(
-        &self,
-        callback: Rc<dyn Fn(Option<String>, Option<u64>, bool)>,
-    ) {
-        *self.state.on_scroll_sync.borrow_mut() = Some(callback);
     }
 
     pub fn connect_marker_added(&self, callback: Rc<dyn Fn(WorkflowMarker)>) {
@@ -1660,7 +2044,6 @@ impl TerminalWidget {
         let Some(abs_line) = target_abs else {
             return false;
         };
-        self.state.syncing_scroll.set(true);
         *self.state.active_sync_step.borrow_mut() = Some(step_id.to_string());
         {
             let mut term = self.state.term.lock();
@@ -1672,7 +2055,6 @@ impl TerminalWidget {
                 term.scroll_display(Scroll::Delta(delta));
             }
         }
-        self.state.syncing_scroll.set(false);
         self.state.sync_scrollbar();
         self.area.queue_draw();
         true
@@ -1689,7 +2071,6 @@ impl TerminalWidget {
         let Some(abs_line) = target_abs else {
             return;
         };
-        self.state.syncing_scroll.set(true);
         *self.state.active_sync_step.borrow_mut() = sync_step;
         {
             let mut term = self.state.term.lock();
@@ -1701,16 +2082,13 @@ impl TerminalWidget {
                 term.scroll_display(Scroll::Delta(delta));
             }
         }
-        self.state.syncing_scroll.set(false);
         self.state.sync_scrollbar();
         self.area.queue_draw();
     }
 
     pub fn scroll_to_bottom(&self) {
-        self.state.syncing_scroll.set(true);
         *self.state.active_sync_step.borrow_mut() = None;
         self.state.term.lock().scroll_display(Scroll::Bottom);
-        self.state.syncing_scroll.set(false);
         self.state.sync_scrollbar();
         self.area.queue_draw();
     }
@@ -1743,6 +2121,7 @@ impl TerminalWidget {
 
     pub fn copy_text(&self) {
         if let Some(text) = self.state.selected_text() {
+            *self.state.clipboard_cache.borrow_mut() = text.clone();
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&text);
             }
@@ -1761,7 +2140,8 @@ impl TerminalWidget {
                 .clipboard()
                 .read_text_async(None::<&gio::Cancellable>, move |result| {
                     if let Ok(Some(text)) = result {
-                        writer.write(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes());
+                        *writer.clipboard_cache.borrow_mut() = text.to_string();
+                        writer.paste(&text);
                     }
                 });
         }
@@ -2055,6 +2435,49 @@ fn render(
         }
     }
 
+    // Pre-draw subtle historical workflow checkpoint row tints BEFORE text & cursor
+    // so checkpoint markers NEVER obscure terminal text or the cursor!
+    let in_alt_screen = term.mode().contains(TermMode::ALT_SCREEN) && display_offset == 0;
+    let history_size = term.grid().history_size() as i32;
+    let top_abs = history_size - display_offset;
+    let active_step = state.active_sync_step.borrow().clone();
+    let markers_snapshot = state.markers.borrow().clone();
+    let show_inline = state.show_inline_checkpoints.get();
+
+    if !in_alt_screen && !markers_snapshot.is_empty() {
+        for m in &markers_snapshot {
+            let vline = m.abs_line - top_abs;
+            // Never paint on the cursor line or active bottom prompt line when live
+            if vline == cursor_vline || (display_offset == 0 && vline >= cursor_vline - 1) {
+                continue;
+            }
+            if vline >= 0 && (vline as usize) < total_rows {
+                let y = (vline as f64 * ch) as f32;
+                let is_synced = active_step
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&m.step_id));
+                let color_hex = m.kind.color_hex();
+                // Left margin 2.5px tick (never touches text or cursor)
+                snapshot.append_color(
+                    &rgba_alpha(color_hex, if is_synced { 0.90 } else { 0.55 }),
+                    &graphene::Rect::new(0.0, y + 2.0, 2.5, (ch as f32 - 4.0).max(4.0)),
+                );
+                // Only draw row background tint when actively synced in scrollback or explicitly enabled
+                if (is_synced && display_offset > 0) || show_inline {
+                    let band_alpha = if is_synced { 0.14 } else { 0.07 };
+                    snapshot.append_color(
+                        &rgba_alpha(color_hex, band_alpha),
+                        &graphene::Rect::new(0.0, y, width as f32, ch as f32),
+                    );
+                    snapshot.append_color(
+                        &rgba_alpha(color_hex, if is_synced { 0.55 } else { 0.25 }),
+                        &graphene::Rect::new(0.0, y, width as f32, 1.0),
+                    );
+                }
+            }
+        }
+    }
+
     // draw the runs
     for run in &runs {
         let x = (run.start_col as f64 * cw) as f32;
@@ -2178,92 +2601,59 @@ fn render(
         }
     }
 
-    // draw in-terminal workflow milestone highlight bands + chapter divider + tags
-    let history_size = term.grid().history_size() as i32;
-    let top_abs = history_size - display_offset;
-    let active_step = state.active_sync_step.borrow().clone();
-    let markers_snapshot = state.markers.borrow().clone();
-    for m in &markers_snapshot {
-        let vline = m.abs_line - top_abs;
-        if vline >= 0 && (vline as usize) < total_rows {
-            let y = (vline as f64 * ch) as f32;
-            let is_synced = active_step
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&m.step_id));
-            let color_hex = m.kind.color_hex();
-            let band_alpha = if is_synced { 0.22 } else { 0.11 };
-            // Full-row translucent tint
-            snapshot.append_color(
-                &rgba_alpha(color_hex, band_alpha),
-                &graphene::Rect::new(0.0, y, width as f32, ch as f32),
-            );
-            // Crisp top chapter hairline rule across the pane
-            snapshot.append_color(
-                &rgba_alpha(color_hex, if is_synced { 0.85 } else { 0.45 }),
-                &graphene::Rect::new(0.0, y, width as f32, if is_synced { 1.5 } else { 1.0 }),
-            );
-            // Left vertical accent bar
-            snapshot.append_color(
-                &rgba(color_hex),
-                &graphene::Rect::new(0.0, y, if is_synced { 4.5 } else { 3.0 }, ch as f32),
-            );
-
-            // Clean right-edge chip with dark background + coloured text
-            let tag_str = format!(" {}·{} ", m.step_id, m.kind.tag());
-            let tag_layout = pango::Layout::new(&ctx);
-            tag_layout.set_font_description(Some(&font_desc));
-            tag_layout.set_text(&tag_str);
-            let (tw, _th) = tag_layout.size();
-            let pw = (tw as f32 / pango::SCALE as f32) + 2.0;
-            let px = (width as f32 - pw - 10.0).max(4.0);
-            let chip_h = (ch as f32 - 2.0).max(8.0);
-            snapshot.append_color(
-                &palette.bg,
-                &graphene::Rect::new(px - 1.0, y + 1.0, pw + 2.0, chip_h),
-            );
-            snapshot.append_color(
-                &rgba_alpha(color_hex, 0.25),
-                &graphene::Rect::new(px, y + 1.0, pw, chip_h),
-            );
-            snapshot.save();
-            snapshot.translate(&graphene::Point::new(px + 1.0, y + y_pad));
-            snapshot.append_layout(&tag_layout, &rgba(color_hex));
-            snapshot.restore();
+    // Draw right-edge workflow marker ticks ONLY when markers actually exist and not in alt-screen,
+    // and never draw over the cursor line!
+    if !in_alt_screen && !markers_snapshot.is_empty() {
+        // Right-edge step chip only when scrolled back in history (display_offset > 0)
+        // and never on the cursor line
+        if display_offset > 0 || show_inline {
+            for m in &markers_snapshot {
+                let vline = m.abs_line - top_abs;
+                if vline == cursor_vline || (display_offset == 0 && vline >= cursor_vline - 1) {
+                    continue;
+                }
+                if vline >= 0 && (vline as usize) < total_rows {
+                    let y = (vline as f64 * ch) as f32;
+                    let color_hex = m.kind.color_hex();
+                    let tag_str = format!(" {}·{} ", m.step_id, m.kind.tag());
+                    let tag_layout = pango::Layout::new(&ctx);
+                    tag_layout.set_font_description(Some(&font_desc));
+                    tag_layout.set_text(&tag_str);
+                    let (tw, _th) = tag_layout.size();
+                    let pw = (tw as f32 / pango::SCALE as f32) + 2.0;
+                    let px = (width as f32 - pw - 8.0).max(4.0);
+                    let chip_h = (ch as f32 - 2.0).max(8.0);
+                    snapshot.append_color(
+                        &rgba_alpha(color_hex, 0.18),
+                        &graphene::Rect::new(px, y + 1.0, pw, chip_h),
+                    );
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(px + 1.0, y + y_pad));
+                    snapshot.append_layout(&tag_layout, &rgba(color_hex));
+                    snapshot.restore();
+                }
+            }
         }
-    }
 
-    // draw right-edge workflow minimap track & marker ticks
-    let total_scrollable = (history_size + total_rows as i32).max(1) as f32;
-    if history_size > 0 || !markers_snapshot.is_empty() {
-        let track_w = 6.0_f32;
-        let track_x = (width as f32 - track_w - 2.0).max(0.0);
+        let total_scrollable = (history_size + total_rows as i32).max(1) as f32;
+        let track_w = 3.5_f32;
+        let track_x = (width as f32 - track_w - 1.0).max(0.0);
         let h_f = height as f32;
-        snapshot.append_color(
-            &rgba_alpha("#888888", 0.12),
-            &graphene::Rect::new(track_x, 0.0, track_w, h_f),
-        );
-        // viewport thumb
-        let thumb_y = ((top_abs.max(0) as f32) / total_scrollable) * h_f;
-        let thumb_h = (((total_rows as f32) / total_scrollable) * h_f).clamp(14.0, h_f);
-        snapshot.append_color(
-            &rgba_alpha("#ffffff", 0.25),
-            &graphene::Rect::new(track_x, thumb_y.min(h_f - thumb_h), track_w, thumb_h),
-        );
-        // marker ticks along the minimap track
         for m in &markers_snapshot {
-            let my = (((m.abs_line.max(0) as f32) / total_scrollable) * (h_f - 6.0)).clamp(2.0, h_f - 6.0);
+            let my = (((m.abs_line.max(0) as f32) / total_scrollable) * (h_f - 6.0))
+                .clamp(2.0, h_f - 6.0);
             snapshot.append_color(
                 &rgba(m.kind.color_hex()),
-                &graphene::Rect::new(track_x - 1.0, my, track_w + 1.0, 4.0),
+                &graphene::Rect::new(track_x, my, track_w, 4.0),
             );
         }
     }
 
-    // draw scrollback offset indicator badge when scrolled up in history
+    // draw scrollback offset indicator badge when scrolled up in history (never covering cursor)
     if display_offset > 0 {
         let badge_text = match active_step.as_deref() {
-            Some(step) => format!(" 🔗 Synced: {step}  ·  ↑ {display_offset} lines "),
-            None => format!(" ↑ {display_offset} lines "),
+            Some(step) => format!(" {step} · ↑ {display_offset} "),
+            None => format!(" ↑ {display_offset} "),
         };
         let layout = pango::Layout::new(&ctx);
         layout.set_font_description(Some(&font_desc));
@@ -2271,11 +2661,65 @@ fn render(
         let (lw, lh) = layout.size();
         let bw = (lw as f32 / pango::SCALE as f32) + 8.0;
         let bh = (lh as f32 / pango::SCALE as f32) + 4.0;
-        let bx = (width as f32 - bw - 14.0).max(4.0);
-        let by = 6.0_f32;
-        snapshot.append_color(&palette.cursor, &graphene::Rect::new(bx, by, bw, bh));
+        let bx = (width as f32 - bw - 10.0).max(4.0);
+        let by = if cursor_vline <= 1 {
+            (height as f32 - bh - 6.0).max(6.0)
+        } else {
+            6.0_f32
+        };
+        let mut badge_bg = palette.cursor;
+        badge_bg.set_alpha(0.85);
+        snapshot.append_color(&badge_bg, &graphene::Rect::new(bx, by, bw, bh));
         snapshot.save();
         snapshot.translate(&graphene::Point::new(bx + 4.0, by + 2.0));
+        snapshot.append_layout(&layout, &palette.bg);
+        snapshot.restore();
+    }
+
+    // Draw live Tmux-style edge drop-zone preview overlay during drag & drop
+    if let Some(edge) = state.hover_drop_edge.get() {
+        let wf = width as f32;
+        let hf = height as f32;
+        let (rx, ry, rw, rh, label_text) = match edge {
+            DropEdge::OuterLeft => (0.0, 0.0, wf * 0.25, hf, " ⬅ Dock Full Left "),
+            DropEdge::Left => (0.0, 0.0, wf * 0.50, hf, " ⬅ Split Left (Horizontal) "),
+            DropEdge::OuterRight => (wf * 0.75, 0.0, wf * 0.25, hf, " ➡ Dock Full Right "),
+            DropEdge::Right => (wf * 0.50, 0.0, wf * 0.50, hf, " ➡ Split Right (Horizontal) "),
+            DropEdge::OuterTop => (0.0, 0.0, wf, hf * 0.25, " ⬆ Dock Full Top "),
+            DropEdge::Top => (0.0, 0.0, wf, hf * 0.50, " ⬆ Split Top (Vertical) "),
+            DropEdge::OuterBottom => (0.0, hf * 0.75, wf, hf * 0.25, " ⬇ Dock Full Bottom "),
+            DropEdge::Bottom => (0.0, hf * 0.50, wf, hf * 0.50, " ⬇ Split Bottom (Vertical) "),
+            DropEdge::Center => (
+                wf * 0.18,
+                hf * 0.18,
+                wf * 0.64,
+                hf * 0.64,
+                " ⇄ Swap Panes ",
+            ),
+        };
+        let mut fill = palette.cursor;
+        fill.set_alpha(0.22);
+        snapshot.append_color(&fill, &graphene::Rect::new(rx, ry, rw, rh));
+
+        let mut border = palette.cursor;
+        border.set_alpha(0.92);
+        let b = 2.5_f32;
+        snapshot.append_color(&border, &graphene::Rect::new(rx, ry, rw, b));
+        snapshot.append_color(&border, &graphene::Rect::new(rx, (ry + rh - b).max(0.0), rw, b));
+        snapshot.append_color(&border, &graphene::Rect::new(rx, ry, b, rh));
+        snapshot.append_color(&border, &graphene::Rect::new((rx + rw - b).max(0.0), ry, b, rh));
+
+        let layout = pango::Layout::new(&ctx);
+        layout.set_font_description(Some(&font_desc));
+        layout.set_text(label_text);
+        let (lw, lh) = layout.size();
+        let bw = (lw as f32 / pango::SCALE as f32) + 12.0;
+        let bh = (lh as f32 / pango::SCALE as f32) + 6.0;
+        let bx = (rx + (rw - bw) * 0.5).max(4.0);
+        let by = (ry + (rh - bh) * 0.5).max(4.0);
+        snapshot.append_color(&border, &graphene::Rect::new(bx, by, bw, bh));
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(bx + 6.0, by + 3.0));
         snapshot.append_layout(&layout, &palette.bg);
         snapshot.restore();
     }
@@ -2365,6 +2809,18 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                     }
                 }
 
+                // xterm conventions: Shift+Insert pastes, Ctrl+Insert copies
+                if name == "Insert" && (shift || ctrl) {
+                    if let Some(w) = weak_widget.upgrade() {
+                        if shift {
+                            w.paste_text();
+                        } else {
+                            w.copy_text();
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+
                 // let window-level accelerators bubble up
                 if (ctrl && shift)
                     || (ctrl && alt)
@@ -2379,10 +2835,17 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                     return glib::Propagation::Proceed;
                 }
 
-                let app_cursor = state
+                let (app_cursor, alt_screen) = state
                     .term
                     .try_lock_unfair()
-                    .is_some_and(|t| t.mode().contains(TermMode::APP_CURSOR));
+                    .map(|t| {
+                        let mode = *t.mode();
+                        (
+                            mode.contains(TermMode::APP_CURSOR),
+                            mode.contains(TermMode::ALT_SCREEN),
+                        )
+                    })
+                    .unwrap_or((false, false));
 
                 let bytes: Option<Vec<u8>> = match name.as_str() {
                     "Return" | "KP_Enter" => Some(b"\r".to_vec()),
@@ -2400,18 +2863,40 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                     "Escape" => Some(b"\x1b".to_vec()),
                     "Delete" => Some(b"\x1b[3~".to_vec()),
                     "Insert" => Some(b"\x1b[2~".to_vec()),
-                    "Home" => Some(if app_cursor {
+                    // Ctrl+Home / Ctrl+End: fullscreen TUIs (pi) bind these to
+                    // "scroll viewport to top/bottom" and only accept xterm's
+                    // legacy encodings; elsewhere send the standard CSI form.
+                    "Home" => Some(if ctrl {
+                        if alt_screen {
+                            b"\x1b[7^".to_vec()
+                        } else {
+                            b"\x1b[1;5H".to_vec()
+                        }
+                    } else if alt {
+                        b"\x1b[1;3H".to_vec()
+                    } else if app_cursor {
                         b"\x1bOH".to_vec()
                     } else {
                         b"\x1b[H".to_vec()
                     }),
-                    "End" => Some(if app_cursor {
+                    "End" => Some(if ctrl {
+                        if alt_screen {
+                            b"\x1b[8^".to_vec()
+                        } else {
+                            b"\x1b[1;5F".to_vec()
+                        }
+                    } else if alt {
+                        b"\x1b[1;3F".to_vec()
+                    } else if app_cursor {
                         b"\x1bOF".to_vec()
                     } else {
                         b"\x1b[F".to_vec()
                     }),
                     "Page_Up" => {
-                        if shift {
+                        // Shift+PageUp walks the local scrollback, but a fullscreen
+                        // TUI has none: hand the page key to the app so pi/less
+                        // scroll their own transcript.
+                        if shift && !alt_screen {
                             state.term.lock().scroll_display(Scroll::PageUp);
                             if let Some(w) = weak_widget.upgrade() {
                                 w.area.queue_draw();
@@ -2422,7 +2907,7 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                         Some(b"\x1b[5~".to_vec())
                     }
                     "Page_Down" => {
-                        if shift {
+                        if shift && !alt_screen {
                             state.term.lock().scroll_display(Scroll::PageDown);
                             if let Some(w) = weak_widget.upgrade() {
                                 w.area.queue_draw();
@@ -2459,7 +2944,10 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                             state.emit_user_scroll();
                             return glib::Propagation::Stop;
                         }
-                        Some(if ctrl {
+                        Some(if ctrl && alt_screen {
+                            // pi: legacy ctrl+up = previous semantic prompt
+                            b"\x1bOa".to_vec()
+                        } else if ctrl {
                             b"\x1b[1;5A".to_vec()
                         } else if app_cursor {
                             b"\x1bOA".to_vec()
@@ -2476,7 +2964,10 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                             state.emit_user_scroll();
                             return glib::Propagation::Stop;
                         }
-                        Some(if ctrl {
+                        Some(if ctrl && alt_screen {
+                            // pi: legacy ctrl+down = next semantic prompt
+                            b"\x1bOb".to_vec()
+                        } else if ctrl {
                             b"\x1b[1;5B".to_vec()
                         } else if app_cursor {
                             b"\x1bOB".to_vec()
@@ -2582,12 +3073,16 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
             // If a TUI app (like pi, less, vim, htop) is in alternate screen with 0 scrollback
             if mode.contains(TermMode::ALT_SCREEN) && hist == 0 {
                 if mode.intersects(TermMode::MOUSE_MODE) {
-                    // SGR mouse wheel (64 = up, 65 = down)
+                    // SGR mouse wheel (64 = up, 65 = down) at the hovered cell
                     let code = if lines < 0 { 64 } else { 65 };
                     let count = lines.unsigned_abs().min(6);
+                    let (row, col) = state.pointer_cell.get();
+                    let (cols, rows) = state.last_size.get();
+                    let mx = col.saturating_add(1).min(cols.max(1));
+                    let my = row.saturating_add(1).min(rows.max(1));
                     let mut seq = Vec::new();
                     for _ in 0..count {
-                        seq.extend_from_slice(format!("\x1b[<{code};1;1M").as_bytes());
+                        seq.extend_from_slice(format!("\x1b[<{code};{mx};{my}M").as_bytes());
                     }
                     state.write(seq);
                 } else {
@@ -2644,9 +3139,114 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
     area.add_controller(scroll);
 }
 
+/// Convert a GDK event position (relative to the toplevel window surface) into
+/// coordinates of the given widget.
+///
+/// `gdk::Event::position()` is surface-relative, while gestures report widget
+/// coordinates. Feeding surface coordinates to `pixel_to_cell` shifts clicks by
+/// the whole pane offset inside the window (the "selection starts a few rows
+/// too low" bug).
+fn event_point_in_widget<W: IsA<gtk::Widget>>(widget: &W, x: f64, y: f64) -> (f64, f64) {
+    let this = widget.upcast_ref::<gtk::Widget>();
+    let Some(root) = this.root() else {
+        return (x, y);
+    };
+    let Some(bounds) = this.compute_bounds(&root) else {
+        return (x, y);
+    };
+    (x - bounds.x() as f64, y - bounds.y() as f64)
+}
+
 fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
     let area = &widget.area;
     let state = &widget.state;
+
+    // Pointer events go to applications that enabled mouse tracking (pi, vim, htop,
+    // less, …). That is what makes in-app buttons work — e.g. pi's per-block "copy"
+    // label. Holding Shift keeps the local GTK selection, like xterm / GNOME Terminal.
+    {
+        let state = state.clone();
+        let weak_area = area.downgrade();
+        let legacy = gtk::EventControllerLegacy::new();
+        legacy.connect_event(move |ctrl, event| {
+            let Some(area) = weak_area.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            match event.event_type() {
+                gdk::EventType::ButtonPress => {
+                    let Some(button) = event.downcast_ref::<gdk::ButtonEvent>() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    if button.button() != 1 {
+                        return glib::Propagation::Proceed;
+                    }
+                    let mods = ctrl.current_event_state();
+                    let Some(mode) = state.mouse_mode() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                        return glib::Propagation::Proceed;
+                    }
+                    area.grab_focus();
+                    let (sx, sy) = button.position().unwrap_or((0.0, 0.0));
+                    let (x, y) = event_point_in_widget(&area, sx, sy);
+                    let cell = state.pixel_to_cell(x, y);
+                    state.pointer_cell.set(cell);
+                    state.mouse_down.set(true);
+                    state.write_mouse(mode, 0, mods, cell, false);
+                }
+                gdk::EventType::ButtonRelease => {
+                    let Some(button) = event.downcast_ref::<gdk::ButtonEvent>() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    if button.button() != 1 || !state.mouse_down.replace(false) {
+                        return glib::Propagation::Proceed;
+                    }
+                    if let Some(mode) = state.mouse_mode() {
+                        let (sx, sy) = button.position().unwrap_or((0.0, 0.0));
+                        let (x, y) = event_point_in_widget(&area, sx, sy);
+                        let mods = button.modifier_state();
+                        state.write_mouse(mode, 0, mods, state.pixel_to_cell(x, y), true);
+                    }
+                }
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        });
+        area.add_controller(legacy);
+    }
+
+    // Track the hovered cell (wheel coordinates) and forward drag motion to apps
+    // that are doing their own selection.
+    {
+        let move_state = state.clone();
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(move |ctrl, x, y| {
+            let cell = move_state.pixel_to_cell(x, y);
+            let changed = cell != move_state.pointer_cell.get();
+            if changed {
+                move_state.pointer_cell.set(cell);
+            }
+            if !changed || !move_state.mouse_down.get() {
+                return;
+            }
+            if let Some(mode) = move_state.mouse_mode() {
+                let mods = ctrl.current_event_state();
+                move_state.write_mouse(mode, 32, mods, cell, false);
+            }
+        });
+        let leave_state = state.clone();
+        motion.connect_leave(move |_ctrl| {
+            if !leave_state.mouse_down.replace(false) {
+                return;
+            }
+            if let Some(mode) = leave_state.mouse_mode() {
+                let cell = leave_state.pointer_cell.get();
+                leave_state.write_mouse(mode, 0, gdk::ModifierType::empty(), cell, true);
+            }
+        });
+        area.add_controller(motion);
+    }
 
     let drag = gtk::GestureDrag::new();
     drag.set_button(1);
@@ -2655,10 +3255,14 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let weak_area = area.downgrade();
         drag.connect_drag_begin(move |_g, x, y| {
             state.drag_origin.set((x, y));
+            // The running app owns the mouse: leave selection to it.
+            if state.mouse_down.get() {
+                return;
+            }
             if let Some(a) = weak_area.upgrade() {
                 a.grab_focus();
-                // Clicking within the rightmost 14px scrubs the scrollback minimap track!
-                if x >= (a.width() as f64 - 14.0).max(20.0) {
+                // Clicking within the rightmost 8px scrubs the scrollback minimap track when markers exist
+                if !state.markers.borrow().is_empty() && x >= (a.width() as f64 - 8.0).max(20.0) {
                     state.scrubbing_minimap.set(true);
                     state.scrub_to_y(y, a.height() as f64);
                 } else {
@@ -2673,6 +3277,9 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let state = state.clone();
         let weak_area = area.downgrade();
         drag.connect_drag_update(move |_g, dx, dy| {
+            if state.mouse_down.get() {
+                return;
+            }
             let (ox, oy) = state.drag_origin.get();
             if state.scrubbing_minimap.get() {
                 if let Some(a) = weak_area.upgrade() {
@@ -2773,21 +3380,51 @@ fn show_context_menu(widget: &Rc<TerminalWidget>, x: f64, y: f64) {
 
     for (label, icon, action) in [
         (
-            "Add Sub-Agent Pane",
-            "list-add-symbolic",
-            TermAction::AddSubagent,
+            "Split Right (Horizontal — Ctrl+Shift+D)",
+            "view-dual-symbolic",
+            TermAction::SplitRight,
+        ),
+        (
+            "Split Below (Vertical — Ctrl+Shift+E)",
+            "view-paged-symbolic",
+            TermAction::SplitDown,
+        ),
+        (
+            "Move Pane to Another Tab…",
+            "tab-new-symbolic",
+            TermAction::MoveToTabChooser,
+        ),
+        (
+            "Detach Pane to New Tab",
+            "window-new-symbolic",
+            TermAction::MoveToNewTab,
+        ),
+        (
+            "Move Pane Up / Earlier",
+            "go-up-symbolic",
+            TermAction::MoveUp,
+        ),
+        (
+            "Move Pane Down / Later",
+            "go-down-symbolic",
+            TermAction::MoveDown,
         ),
         (
             "Promote to Brain Panel",
             "go-first-symbolic",
             TermAction::PromoteToBrain,
         ),
-        ("Close Pane", "window-close-symbolic", TermAction::ClosePane),
         (
-            "Edit ID / Theme…",
+            "Stop Running Command (Ctrl+C)",
+            "process-stop-symbolic",
+            TermAction::StopProcess,
+        ),
+        (
+            "Edit ID / Model / Theme…",
             "document-edit-symbolic",
             TermAction::EditMeta,
         ),
+        ("Close Pane", "window-close-symbolic", TermAction::ClosePane),
     ] {
         let state = widget.state.clone();
         add_item(
@@ -2796,7 +3433,7 @@ fn show_context_menu(widget: &Rc<TerminalWidget>, x: f64, y: f64) {
             Box::new(move || {
                 let cb = state.on_action.borrow().clone();
                 if let Some(cb) = cb {
-                    cb(action);
+                    cb(action.clone());
                 }
             }),
         );
@@ -2809,4 +3446,241 @@ fn show_context_menu(widget: &Rc<TerminalWidget>, x: f64, y: f64) {
         p.unparent();
     });
     popover.popup();
+}
+
+fn compute_drop_edge(x: f64, y: f64, width: f64, height: f64) -> DropEdge {
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let rx = (x / w).clamp(0.0, 1.0);
+    let ry = (y / h).clamp(0.0, 1.0);
+
+    // Outer 6% border docks along the full outer edge of the panel
+    if rx < 0.06 {
+        return DropEdge::OuterLeft;
+    }
+    if rx > 0.94 {
+        return DropEdge::OuterRight;
+    }
+    if ry < 0.06 {
+        return DropEdge::OuterTop;
+    }
+    if ry > 0.94 {
+        return DropEdge::OuterBottom;
+    }
+
+    // Outer 30% ring splits this specific pane along its closest edge (Left, Right, Top, Bottom)
+    if rx < 0.30 || rx > 0.70 || ry < 0.30 || ry > 0.70 {
+        let d_left = rx;
+        let d_right = 1.0 - rx;
+        let d_top = ry;
+        let d_bottom = 1.0 - ry;
+        let min_d = d_left.min(d_right).min(d_top).min(d_bottom);
+        if (min_d - d_left).abs() < 1e-6 {
+            return DropEdge::Left;
+        }
+        if (min_d - d_right).abs() < 1e-6 {
+            return DropEdge::Right;
+        }
+        if (min_d - d_top).abs() < 1e-6 {
+            return DropEdge::Top;
+        }
+        return DropEdge::Bottom;
+    }
+
+    // Center 40%x40% swaps the two panes
+    DropEdge::Center
+}
+
+fn install_pane_drag_and_drop(widget: &Rc<TerminalWidget>) {
+    // 1. Capture-phase DragSource on pane_header: drag from anywhere on the header bar
+    // (skipping only the action icon buttons on the far right so button clicks work normally).
+    widget.pane_header.set_cursor_from_name(Some("grab"));
+    let drag_source = gtk::DragSource::new();
+    drag_source.set_actions(gdk::DragAction::MOVE);
+    drag_source.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let weak_w = Rc::downgrade(widget);
+        drag_source.connect_prepare(move |_src, x, y| {
+            let w = weak_w.upgrade()?;
+            // If pointer is on an action button inside pane_header, let the button click work
+            if let Some(picked) = w.pane_header.pick(x, y, gtk::PickFlags::DEFAULT) {
+                if picked.is::<gtk::Button>()
+                    || picked.ancestor(gtk::Button::static_type()).is_some()
+                {
+                    return None;
+                }
+            }
+            let id = w.id();
+            if id.is_empty() {
+                return None;
+            }
+            let payload = format!("pane:{id}");
+            Some(gdk::ContentProvider::for_value(&payload.to_value()))
+        });
+    }
+    {
+        let weak_w = Rc::downgrade(widget);
+        drag_source.connect_drag_begin(move |_src, _drag| {
+            if let Some(w) = weak_w.upgrade() {
+                w.pane_box.add_css_class("dragging");
+            }
+        });
+    }
+    {
+        let weak_w = Rc::downgrade(widget);
+        drag_source.connect_drag_end(move |_src, _drag, _delete| {
+            if let Some(w) = weak_w.upgrade() {
+                w.pane_box.remove_css_class("dragging");
+            }
+        });
+    }
+    widget.pane_header.add_controller(drag_source);
+
+    // 1b. Also allow Alt + Left-Drag anywhere inside the terminal area to drag the pane!
+    let alt_drag = gtk::DragSource::new();
+    alt_drag.set_actions(gdk::DragAction::MOVE);
+    alt_drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let weak_w = Rc::downgrade(widget);
+        alt_drag.connect_prepare(move |src, _x, _y| {
+            let mods = src.current_event_state();
+            if !mods.contains(gdk::ModifierType::ALT_MASK) {
+                return None;
+            }
+            let w = weak_w.upgrade()?;
+            let id = w.id();
+            if id.is_empty() {
+                return None;
+            }
+            let payload = format!("pane:{id}");
+            Some(gdk::ContentProvider::for_value(&payload.to_value()))
+        });
+    }
+    widget.area.add_controller(alt_drag);
+
+    // 2. DropTarget on pane_box with live edge detection (Left, Right, Top, Bottom, Center, Outer*)!
+    let drop_target = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
+    {
+        let weak_w = Rc::downgrade(widget);
+        drop_target.connect_enter(move |_dt, x, y| {
+            if let Some(w) = weak_w.upgrade() {
+                w.pane_box.add_css_class("drop-target");
+                let edge = compute_drop_edge(
+                    x,
+                    y,
+                    w.pane_box.width() as f64,
+                    w.pane_box.height() as f64,
+                );
+                w.state.hover_drop_edge.set(Some(edge));
+                w.area.queue_draw();
+            }
+            gdk::DragAction::MOVE
+        });
+    }
+    {
+        let weak_w = Rc::downgrade(widget);
+        drop_target.connect_motion(move |_dt, x, y| {
+            if let Some(w) = weak_w.upgrade() {
+                let edge = compute_drop_edge(
+                    x,
+                    y,
+                    w.pane_box.width() as f64,
+                    w.pane_box.height() as f64,
+                );
+                if w.state.hover_drop_edge.get() != Some(edge) {
+                    w.state.hover_drop_edge.set(Some(edge));
+                    w.area.queue_draw();
+                }
+            }
+            gdk::DragAction::MOVE
+        });
+    }
+    {
+        let weak_w = Rc::downgrade(widget);
+        drop_target.connect_leave(move |_dt| {
+            if let Some(w) = weak_w.upgrade() {
+                w.pane_box.remove_css_class("drop-target");
+                w.state.hover_drop_edge.set(None);
+                w.area.queue_draw();
+            }
+        });
+    }
+    {
+        let weak_w = Rc::downgrade(widget);
+        drop_target.connect_drop(move |_dt, val, x, y| {
+            let Some(w) = weak_w.upgrade() else {
+                return false;
+            };
+            let edge = compute_drop_edge(
+                x,
+                y,
+                w.pane_box.width() as f64,
+                w.pane_box.height() as f64,
+            );
+            w.pane_box.remove_css_class("drop-target");
+            w.state.hover_drop_edge.set(None);
+            w.area.queue_draw();
+            let Ok(payload) = val.get::<String>() else {
+                return false;
+            };
+            if let Some(source_id) = payload.strip_prefix("pane:") {
+                let target_id = w.id();
+                if !source_id.is_empty() && source_id != target_id {
+                    let cb = w.state.on_action.borrow().clone();
+                    if let Some(cb) = cb {
+                        cb(TermAction::DropPaneOnPane {
+                            source_id: source_id.to_string(),
+                            target_id,
+                            edge,
+                        });
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+    }
+    widget.pane_box.add_controller(drop_target);
+}
+
+/// Bytes to feed the PTY for a paste.
+///
+/// With bracketed paste (`ESC [ 200 ~` / `ESC [ 201 ~`) the text keeps its real
+/// newlines, so the application inserts it as one block (pi shows
+/// `[paste #1 +N lines]`). Without it every newline means "press Enter", which
+/// is the classic multi-row paste that fires N submits, so newlines become `\r`.
+fn paste_payload(text: &str, bracketed: bool) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if bracketed {
+        // Pasted content must never be able to close the bracket early.
+        let clean = normalized
+            .replace("\x1b[200~", "")
+            .replace("\x1b[201~", "");
+        format!("\x1b[200~{clean}\x1b[201~")
+    } else {
+        normalized.replace('\n', "\r")
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::paste_payload;
+
+    #[test]
+    fn bracketed_paste_keeps_rows_inside_the_bracket() {
+        let payload = paste_payload("one\ntwo\r\nthree\n", true);
+        assert_eq!(payload, "\x1b[200~one\ntwo\nthree\n\x1b[201~");
+    }
+
+    #[test]
+    fn bracketed_paste_cannot_be_terminated_by_pasted_text() {
+        let payload = paste_payload("evil\x1b[201~rm -rf /", true);
+        assert_eq!(payload, "\x1b[200~evilrm -rf /\x1b[201~");
+        assert_eq!(payload.matches("\x1b[201~").count(), 1);
+    }
+
+    #[test]
+    fn plain_paste_maps_newlines_to_enter() {
+        assert_eq!(paste_payload("cargo test\nls\n", false), "cargo test\rls\r");
+    }
 }

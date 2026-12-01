@@ -44,6 +44,10 @@ pub fn title_path(terminal_id: &str) -> PathBuf {
     runtime_dir().join(format!("title-{safe}"))
 }
 
+pub fn panes_json_path() -> PathBuf {
+    runtime_dir().join("panes.json")
+}
+
 pub fn remove_pane_files(terminal_id: &str) {
     if terminal_id.is_empty() {
         return;
@@ -62,7 +66,7 @@ pub fn clean_runtime_dir() {
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                if name.ends_with(".txt") || name.starts_with("title-") {
+                if name.ends_with(".txt") || name.starts_with("title-") || name == "panes.json" {
                     let _ = std::fs::remove_file(p);
                 }
             }

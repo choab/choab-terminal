@@ -11,12 +11,16 @@ use adw::prelude::*;
 use gtk4 as gtk;
 use serde_json::{json, Value};
 
-use crate::browser::{FileBrowser, LayoutSummary, RecentLayoutSummary, RunningLayoutList};
+use crate::browser::{
+    summarize_layout_document, FileBrowser, LayoutSummary, RecentLayoutSummary, RunningLayoutList,
+    WorkspaceSummary,
+};
 use crate::editor::show_layout_editor;
-use crate::panes::{serialize_tab_terms, spawn_tab_terminals, Spawner};
+use crate::panes::{infer_tab_has_brain, spawn_tab_terminals, Spawner};
 use crate::prefs::show_preferences;
+use crate::segmented::Segmented;
 use crate::tabstrip::{Tab, TabStrip};
-use crate::terminal::{pretty_path, MarkerKind, TermAction, TerminalWidget};
+use crate::terminal::{pretty_path, DropEdge, MarkerKind, TermAction, TerminalWidget};
 
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -31,8 +35,9 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Panes",
         &[
-            ("Split to the right", "Ctrl+Shift+D"),
-            ("Split below", "Ctrl+Shift+E"),
+            ("Add pane / split right", "Ctrl+Shift+D"),
+            ("Add pane / split below", "Ctrl+Shift+E"),
+            ("Toggle Brain panel (Terminals Only)", "Ctrl+Shift+B"),
             ("Next / previous pane", "Ctrl+Alt+Right / Left"),
             ("Zoom in / out / reset", "Ctrl++ / - / 0"),
         ],
@@ -52,13 +57,29 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Workspaces and terminal",
         &[
             ("Save the current tabs and panes", "Ctrl+Shift+S"),
-            ("Copy / paste", "Ctrl+Shift+C / V"),
+            ("Copy / paste", "Ctrl+Shift+C / V (or Ctrl+Insert / Shift+Insert)"),
+            ("Select text inside a full-screen TUI", "Shift + drag (plain drag goes to the app)"),
             ("Preferences", "Ctrl+,"),
             ("Keyboard shortcuts", "Ctrl+?"),
             ("Quit", "Ctrl+Q"),
         ],
     ),
 ];
+
+#[derive(Default, Debug, Clone)]
+pub struct PaneOrigin {
+    pub pane_id: Option<String>,
+    pub tab_id: Option<usize>,
+}
+
+impl PaneOrigin {
+    pub fn is_empty(&self) -> bool {
+        self.pane_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+            && self.tab_id.is_none()
+    }
+}
 
 #[derive(Clone)]
 pub struct PendingCommand {
@@ -178,13 +199,12 @@ pub struct Window {
     setting_position: Cell<bool>,
     sidebar_ready: Cell<bool>,
     view_stack: adw::ViewStack,
-    page_toggle: adw::ToggleGroup,
+    page_toggle: Segmented,
     pub files_page: Rc<FileBrowser>,
     pub layouts_page: Rc<RunningLayoutList>,
     workflow_bar: gtk::Box,
     wf_agents_box: gtk::Box,
     wf_steps_box: gtk::Box,
-    wf_sync_toggle: gtk::ToggleButton,
     active_workflow_step: RefCell<Option<String>>,
     next_mark_seq: Cell<usize>,
     statusbar: gtk::Box,
@@ -192,6 +212,8 @@ pub struct Window {
     sb_counts_label: gtk::Label,
     sb_term_btn: gtk::Button,
     sb_cwd_btn: gtk::Button,
+    sb_mode_btn: gtk::Button,
+    sb_model_label: gtk::Label,
     sb_theme_label: gtk::Label,
     sb_zoom_btn: gtk::Button,
     /// every live terminal in this window, by its stable id
@@ -210,6 +232,7 @@ impl Window {
         let root = adw::ApplicationWindow::builder()
             .application(app)
             .title(choab_core::config::APP_NAME)
+            .icon_name("choab-terminal")
             .default_width(1180)
             .default_height(750)
             .width_request(560)
@@ -317,6 +340,26 @@ impl Window {
         sb_spacer.set_hexpand(true);
         statusbar.append(&sb_spacer);
 
+        let sb_mode_btn = gtk::Button::with_label("Terminals");
+        sb_mode_btn.add_css_class("flat");
+        sb_mode_btn.add_css_class("grove-status-pill");
+        sb_mode_btn.set_tooltip_text(Some(
+            "Workspace layout mode — click to toggle between Terminals Only (No Brain) and Brain + Sub-Agents (Ctrl+Shift+B)",
+        ));
+        statusbar.append(&sb_mode_btn);
+
+        let sb_model_btn = gtk::MenuButton::builder()
+            .valign(gtk::Align::Center)
+            .tooltip_text("Agent model routing & task presets (Auto / Pi Default / Manual)")
+            .build();
+        sb_model_btn.add_css_class("flat");
+        sb_model_btn.add_css_class("grove-status-pill");
+        let sb_model_inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let sb_model_label = gtk::Label::new(Some("Models: Auto"));
+        sb_model_inner.append(&sb_model_label);
+        sb_model_btn.set_child(Some(&sb_model_inner));
+        statusbar.append(&sb_model_btn);
+
         let sb_theme_btn = gtk::MenuButton::builder()
             .valign(gtk::Align::Center)
             .tooltip_text("Quick appearance & theme switcher")
@@ -375,23 +418,6 @@ impl Window {
         ));
         workflow_bar.append(&wf_mark_btn);
 
-        let wf_demo_btn = gtk::Button::with_label("⚡ Demo Team");
-        wf_demo_btn.add_css_class("flat");
-        wf_demo_btn.add_css_class("grove-wf-step");
-        wf_demo_btn.set_tooltip_text(Some(
-            "Spawn a 4-pane subagent team (main + api + web + tests) with synchronized scrollback checkpoints",
-        ));
-        workflow_bar.append(&wf_demo_btn);
-
-        let wf_sync_toggle = gtk::ToggleButton::with_label("🔗 Sync Scroll");
-        wf_sync_toggle.add_css_class("flat");
-        wf_sync_toggle.add_css_class("grove-wf-sync");
-        wf_sync_toggle.set_active(config.borrow().get_bool("sync-scroll"));
-        wf_sync_toggle.set_tooltip_text(Some(
-            "When enabled, scrolling any subagent pane back to a request or resolution scrolls all sibling panes to the same part",
-        ));
-        workflow_bar.append(&wf_sync_toggle);
-
         let center_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         center_column.set_hexpand(true);
         center_column.set_vexpand(true);
@@ -405,26 +431,15 @@ impl Window {
 
         // Sidebar
         let view_stack = adw::ViewStack::new();
-        let page_toggle = adw::ToggleGroup::new();
-        page_toggle.add(
-            adw::Toggle::builder()
-                .name("files")
-                .icon_name("folder-symbolic")
-                .tooltip("Files")
-                .build(),
-        );
-        page_toggle.add(
-            adw::Toggle::builder()
-                .name("layouts")
-                .icon_name("view-grid-symbolic")
-                .tooltip("Running layouts")
-                .build(),
-        );
+        let page_toggle = Segmented::new(&[
+            ("files", "folder-symbolic", "Files"),
+            ("layouts", "view-grid-symbolic", "Running layouts"),
+        ]);
 
         let sidebar_header = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
             .show_end_title_buttons(false)
-            .title_widget(&page_toggle)
+            .title_widget(page_toggle.widget())
             .build();
 
         let sidebar_menu_btn = gtk::MenuButton::builder()
@@ -576,6 +591,14 @@ impl Window {
             },
             {
                 let h = holder.clone();
+                Rc::new(move || {
+                    if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
+                        w.clear_recent_layouts();
+                    }
+                })
+            },
+            {
+                let h = holder.clone();
                 Rc::new(move |path| {
                     if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
                         w.open_layout(&path);
@@ -595,6 +618,30 @@ impl Window {
             },
             {
                 let h = holder.clone();
+                Rc::new(move |path| {
+                    if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
+                        w.delete_saved_layout_file(&path);
+                    }
+                })
+            },
+            {
+                let h = holder.clone();
+                Rc::new(move |dir| {
+                    if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
+                        w.reveal_folder_in_sidebar(&dir);
+                    }
+                })
+            },
+            {
+                let h = holder.clone();
+                Rc::new(move |dir| {
+                    if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
+                        w.open_folder_in_file_manager(&dir);
+                    }
+                })
+            },
+            {
+                let h = holder.clone();
                 Rc::new(move |name| {
                     if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
                         w.open_workspace(&name);
@@ -606,6 +653,14 @@ impl Window {
                 Rc::new(move |name| {
                     if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
                         w.delete_workspace(&name);
+                    }
+                })
+            },
+            {
+                let h = holder.clone();
+                Rc::new(move |name, path, doc, running_id| {
+                    if let Some(w) = h.borrow().as_ref().and_then(WindowWeak::upgrade) {
+                        w.show_layout_info_dialog(&name, path, doc, running_id);
                     }
                 })
             },
@@ -633,7 +688,7 @@ impl Window {
             }
         };
         view_stack.set_visible_child_name(initial_page);
-        page_toggle.set_active_name(Some(initial_page));
+        page_toggle.set_active_name(initial_page);
 
         let window = Rc::new(Window {
             root,
@@ -656,7 +711,6 @@ impl Window {
             workflow_bar,
             wf_agents_box,
             wf_steps_box,
-            wf_sync_toggle: wf_sync_toggle.clone(),
             active_workflow_step: RefCell::new(None),
             next_mark_seq: Cell::new(1),
             statusbar,
@@ -664,6 +718,8 @@ impl Window {
             sb_counts_label,
             sb_term_btn: sb_term_btn.clone(),
             sb_cwd_btn: sb_cwd_btn.clone(),
+            sb_mode_btn: sb_mode_btn.clone(),
+            sb_model_label,
             sb_theme_label,
             sb_zoom_btn: sb_zoom_btn.clone(),
             terminals: Default::default(),
@@ -675,11 +731,13 @@ impl Window {
 
         *holder.borrow_mut() = Some(WindowWeak::from(&window));
         window.wire_sidebar();
-        window.wire_workflow_bar(&wf_mark_btn, &wf_demo_btn, &wf_sync_toggle);
+        window.wire_workflow_bar(&wf_mark_btn);
         window.wire_statusbar(
             &sb_layout_btn,
             &sb_term_btn,
             &sb_cwd_btn,
+            &sb_mode_btn,
+            &sb_model_btn,
             &sb_theme_btn,
             &sb_zoom_btn,
         );
@@ -706,11 +764,14 @@ impl Window {
     }
 
     // -- statusbar -------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn wire_statusbar(
         self: &Rc<Self>,
         sb_layout_btn: &gtk::Button,
         sb_term_btn: &gtk::Button,
         sb_cwd_btn: &gtk::Button,
+        sb_mode_btn: &gtk::Button,
+        sb_model_btn: &gtk::MenuButton,
         sb_theme_btn: &gtk::MenuButton,
         sb_zoom_btn: &gtk::Button,
     ) {
@@ -750,11 +811,119 @@ impl Window {
         }
         {
             let weak = WindowWeak::from(self);
+            sb_mode_btn.connect_clicked(move |_| {
+                if let Some(w) = weak.upgrade() {
+                    w.toggle_active_tab_brain();
+                }
+            });
+        }
+        {
+            let weak = WindowWeak::from(self);
             sb_zoom_btn.connect_clicked(move |_| {
                 if let Some(w) = weak.upgrade() {
                     w.zoom(0);
                 }
             });
+        }
+
+        // Quick Agent Model Routing & Auto-Mode Popover on the statusbar
+        {
+            let m_pop = gtk::Popover::new();
+            let m_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            m_box.set_margin_top(10);
+            m_box.set_margin_bottom(10);
+            m_box.set_margin_start(10);
+            m_box.set_margin_end(10);
+
+            let mode_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let mode_lbl = gtk::Label::new(Some("Routing:"));
+            mode_lbl.add_css_class("dim-label");
+            mode_lbl.add_css_class("caption");
+            mode_lbl.set_xalign(0.0);
+            mode_lbl.set_width_chars(9);
+            mode_row.append(&mode_lbl);
+            for (label, val) in [
+                ("Auto (Task + Pi)", "auto"),
+                ("Pi Default", "pi-default"),
+                ("Manual", "manual"),
+            ] {
+                let btn = gtk::Button::with_label(label);
+                btn.add_css_class("flat");
+                let weak = WindowWeak::from(self);
+                let v = val.to_string();
+                let pop = m_pop.clone();
+                btn.connect_clicked(move |_| {
+                    if let Some(w) = weak.upgrade() {
+                        w.config
+                            .borrow_mut()
+                            .set("agent-model-mode", Value::String(v.clone()));
+                        for win in live_windows() {
+                            win.update_statusbar();
+                        }
+                    }
+                    pop.popdown();
+                });
+                mode_row.append(&btn);
+            }
+            m_box.append(&mode_row);
+
+            let add_role_row = |title: &str, key: &'static str| {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let lbl = gtk::Label::new(Some(title));
+                lbl.add_css_class("dim-label");
+                lbl.add_css_class("caption");
+                lbl.set_xalign(0.0);
+                lbl.set_width_chars(9);
+                row.append(&lbl);
+                for (label, val) in [
+                    ("Auto", "auto"),
+                    ("DeepSeek", "commandcode/deepseek/deepseek-v4.1-flash"),
+                    ("Muse", "commandcode/meta/muse-ember"),
+                    ("Argon", "antigravity/gemini-4-argon"),
+                    ("GLM", "commandcode/z-ai/glm-5.3-flash"),
+                ] {
+                    let btn = gtk::Button::with_label(label);
+                    btn.add_css_class("flat");
+                    let weak = WindowWeak::from(self);
+                    let v = val.to_string();
+                    let pop = m_pop.clone();
+                    btn.connect_clicked(move |_| {
+                        if let Some(w) = weak.upgrade() {
+                            w.config.borrow_mut().set(key, Value::String(v.clone()));
+                            for win in live_windows() {
+                                win.update_statusbar();
+                            }
+                        }
+                        pop.popdown();
+                    });
+                    row.append(&btn);
+                }
+                m_box.append(&row);
+            };
+            add_role_row("Fast/Dev:", "model-fast");
+            add_role_row("UI/Polish:", "model-ui");
+            add_role_row("Reasoning:", "model-reasoning");
+            add_role_row("Review/QA:", "model-review");
+
+            let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+            m_box.append(&sep);
+
+            let prefs_btn = gtk::Button::with_label("Configure Pi Models & Task Routing…");
+            prefs_btn.add_css_class("suggested-action");
+            {
+                let weak = WindowWeak::from(self);
+                let pop = m_pop.clone();
+                prefs_btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    if let Some(w) = weak.upgrade() {
+                        w.open_preferences();
+                    }
+                });
+            }
+            m_box.append(&prefs_btn);
+
+            m_pop.set_child(Some(&m_box));
+            sb_model_btn.set_popover(Some(&m_pop));
         }
 
         // Quick Appearance & Theme Switcher popover on the statusbar
@@ -879,6 +1048,7 @@ impl Window {
         let show = self.config.borrow().get_bool("show-statusbar");
         self.statusbar.set_visible(show);
         if !show {
+            self.write_panes_metadata();
             return;
         }
         if let Some(layout) = self.active_layout() {
@@ -890,6 +1060,15 @@ impl Window {
                 if tabs == 1 { "" } else { "s" },
                 if panes == 1 { "" } else { "s" }
             ));
+            let idx = layout.strip.selected();
+            let has_brain = layout
+                .tabs
+                .borrow()
+                .get(idx)
+                .map(|t| t.has_brain.get())
+                .unwrap_or_else(|| self.config.borrow().get_str("workspace-mode") == "brain");
+            self.sb_mode_btn
+                .set_label(if has_brain { "Brain + Agents" } else { "Terminals Only" });
             if let Some(term) = layout.focused_terminal() {
                 let id = term.id();
                 self.sb_term_btn
@@ -899,10 +1078,19 @@ impl Window {
             }
         }
         let cfg = self.config.borrow();
+        let model_mode = cfg.get_str("agent-model-mode");
+        let model_lbl = match model_mode.as_str() {
+            "pi-default" => "Models: Pi Default",
+            "manual" => "Models: Manual",
+            _ => "Models: Auto",
+        };
+        self.sb_model_label.set_text(model_lbl);
         let theme = choab_core::themes::get(Some(&cfg.get_str("theme")));
         self.sb_theme_label.set_text(&theme.name);
         let scale = (cfg.get_f64("font-scale") * 100.0).round() as i32;
         self.sb_zoom_btn.set_label(&format!("{scale}%"));
+        drop(cfg);
+        self.write_panes_metadata();
     }
 
     // -- sidebar ---------------------------------------------------------
@@ -910,14 +1098,10 @@ impl Window {
         // Two-way sync between page_toggle and view_stack
         {
             let weak = WindowWeak::from(self);
-            self.page_toggle.connect_active_name_notify(move |group| {
+            self.page_toggle.connect_changed(move |name| {
                 let Some(w) = weak.upgrade() else { return };
-                let target = group
-                    .active_name()
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "files".into());
-                if w.view_stack.visible_child_name().as_deref() != Some(&target) {
-                    w.view_stack.set_visible_child_name(&target);
+                if w.view_stack.visible_child_name().as_deref() != Some(name) {
+                    w.view_stack.set_visible_child_name(name);
                 }
             });
         }
@@ -928,7 +1112,7 @@ impl Window {
                     let Some(w) = weak.upgrade() else { return };
                     if let Some(name) = stack.visible_child_name() {
                         if w.page_toggle.active_name().as_deref() != Some(name.as_str()) {
-                            w.page_toggle.set_active_name(Some(name.as_str()));
+                            w.page_toggle.set_active_name(&name);
                         }
                         w.config
                             .borrow_mut()
@@ -1128,7 +1312,27 @@ impl Window {
                     w.rename_tab_dialog(layout_id, index);
                 }
             });
-            strip.connect_callbacks(on_select, on_close, on_new, on_rename);
+            let weak_win5 = WindowWeak::from(self);
+            let on_reorder_tab: Rc<dyn Fn(usize, usize)> = Rc::new(move |from_idx, to_idx| {
+                if let Some(w) = weak_win5.upgrade() {
+                    w.reorder_tab_in_layout(layout_id, from_idx, to_idx);
+                }
+            });
+            let weak_win6 = WindowWeak::from(self);
+            let on_drop_pane_on_tab: Rc<dyn Fn(String, Option<usize>)> =
+                Rc::new(move |term_id, target_tab_opt| {
+                    if let Some(w) = weak_win6.upgrade() {
+                        w.move_terminal_to_tab(&term_id, layout_id, target_tab_opt);
+                    }
+                });
+            strip.connect_callbacks(
+                on_select,
+                on_close,
+                on_new,
+                on_rename,
+                on_reorder_tab,
+                on_drop_pane_on_tab,
+            );
         }
 
         self.views.add_named(&stack, Some(&stack_name));
@@ -1217,7 +1421,10 @@ impl Window {
         self.removing_layout.set(false);
 
         if self.layouts.borrow().is_empty() {
-            self.root.close();
+            // When closing a layout from the sidebar/menu, keep the window open with a
+            // fresh empty layout so the user can open another saved layout without the app quitting!
+            self.new_empty_layout();
+            self.save_session();
             return;
         }
         self.save_session();
@@ -1272,6 +1479,8 @@ impl Window {
                 subtitle: l.subtitle(),
                 attention: l.attention.get() || !l.pending.borrow().is_empty(),
                 active: l.id == active_id,
+                document: self.snapshot_running_layout(l),
+                path: l.path.borrow().clone(),
             })
             .collect();
 
@@ -1287,19 +1496,12 @@ impl Window {
             let Some(doc) = entry.get("document").cloned() else {
                 continue;
             };
-            let tabs = doc
-                .get("tabs")
-                .and_then(Value::as_array)
-                .map(|a| a.len())
-                .unwrap_or(1);
+            let (doc_sub, _details) = summarize_layout_document(&doc);
             let updated = entry.get("updated").and_then(Value::as_str).unwrap_or("");
             let subtitle = if updated.is_empty() {
-                format!("{tabs} tab{}", if tabs == 1 { "" } else { "s" })
+                doc_sub
             } else {
-                format!(
-                    "{tabs} tab{} · {updated}",
-                    if tabs == 1 { "" } else { "s" }
-                )
+                format!("{doc_sub} · {updated}")
             };
             let path = entry
                 .get("path")
@@ -1313,14 +1515,42 @@ impl Window {
             });
         }
 
-        let mut workspaces: Vec<String> = self
+        let mut ws_keys: Vec<String> = self
             .config
             .borrow()
             .workspaces()
             .keys()
             .cloned()
             .collect();
-        workspaces.sort();
+        ws_keys.sort();
+        let mut workspaces = Vec::new();
+        for name in ws_keys {
+            if let Some(entry) = self.config.borrow().workspaces().get(&name).cloned() {
+                let trees = entry
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .or_else(|| entry.get("tree").cloned().map(|t| vec![t]))
+                    .unwrap_or_default();
+                let doc = json!({
+                    "format": choab_core::layouts::FORMAT,
+                    "version": 1,
+                    "name": name,
+                    "commands": "ask",
+                    "tabs": trees
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tree)| json!({ "title": format!("tab {}", i + 1), "layout": tree }))
+                        .collect::<Vec<_>>(),
+                });
+                let (sub, _) = summarize_layout_document(&doc);
+                workspaces.push(WorkspaceSummary {
+                    name,
+                    subtitle: sub,
+                    document: doc,
+                });
+            }
+        }
         self.layouts_page
             .refresh(&summaries, &recent_summaries, &workspaces);
     }
@@ -1340,13 +1570,24 @@ impl Window {
     }
 
     fn spawn_one(self: &Rc<Self>, cwd: Option<PathBuf>) -> Rc<TerminalWidget> {
+        self.spawn_one_in_tab(cwd, None)
+    }
+
+    fn spawn_one_in_tab(
+        self: &Rc<Self>,
+        cwd: Option<PathBuf>,
+        tab_id: Option<usize>,
+    ) -> Rc<TerminalWidget> {
         let dir = cwd.unwrap_or_else(|| self.focused_cwd());
-        let node = json!({
+        let mut node = json!({
             "type": "term",
             "cwd": dir.to_string_lossy(),
             "command": "",
             "mode": "skip",
         });
+        if let (Some(tid), Some(obj)) = (tab_id, node.as_object_mut()) {
+            obj.insert("tab_id".into(), json!(tid));
+        }
         let term = self.spawner().spawn(&node);
         self.register_terminal(&term);
         term
@@ -1421,24 +1662,40 @@ impl Window {
                 };
                 w.on_terminal_focused(&t);
                 match action {
-                    TermAction::AddSubagent | TermAction::SplitRight | TermAction::SplitDown => {
+                    TermAction::AddSubagent => {
+                        if let Some((layout, tab_idx)) = w.find_tab_of_term(&t) {
+                            let tid = t.id();
+                            w.split_into_tab(&layout, tab_idx, None, true, Some(&tid));
+                        } else {
+                            w.split(gtk::Orientation::Horizontal);
+                        }
+                    }
+                    TermAction::SplitRight => {
                         w.split(gtk::Orientation::Horizontal);
                     }
+                    TermAction::SplitDown => {
+                        w.split(gtk::Orientation::Vertical);
+                    }
                     TermAction::PromoteToBrain => w.promote_to_brain(&t),
+                    TermAction::MoveUp => w.move_pane_within_tab(&t, -1),
+                    TermAction::MoveDown => w.move_pane_within_tab(&t, 1),
+                    TermAction::MoveToNewTab => {
+                        let lid = w.active_layout_id.get();
+                        w.move_terminal_to_tab(&t.id(), lid, None);
+                    }
+                    TermAction::MoveToTabChooser => w.show_move_pane_to_tab_dialog(&t),
+                    TermAction::DropPaneOnPane {
+                        source_id,
+                        target_id,
+                        edge,
+                    } => {
+                        w.handle_pane_drop_on_pane(&source_id, &target_id, edge);
+                    }
+                    TermAction::StopProcess => {
+                        t.send_interrupt();
+                    }
                     TermAction::ClosePane => w.close_specific_terminal(&t),
                     TermAction::EditMeta => w.edit_terminal_meta(&t),
-                }
-            }));
-        }
-
-        // Synchronized scrollback callback: when user scrolls this pane, scroll
-        // sibling panes in the same tab to the matching step or timestamp!
-        {
-            let weak = WindowWeak::from(self);
-            let weak_term = Rc::downgrade(term);
-            term.connect_scroll_sync(Rc::new(move |step_opt, ts_opt, at_bottom| {
-                if let (Some(w), Some(t)) = (weak.upgrade(), weak_term.upgrade()) {
-                    w.on_pane_scrolled(&t, step_opt, ts_opt, at_bottom);
                 }
             }));
         }
@@ -1452,107 +1709,50 @@ impl Window {
                 }
             }));
         }
+
+        // Persist custom card height whenever user drag-resizes or cycles height
+        {
+            let weak = WindowWeak::from(self);
+            let weak_term = Rc::downgrade(term);
+            term.connect_height_changed(Rc::new(move |new_h| {
+                if let (Some(w), Some(t)) = (weak.upgrade(), weak_term.upgrade()) {
+                    let tid = t.id();
+                    {
+                        let mut cfg = w.config.borrow_mut();
+                        cfg.set("subagent-height", json!(new_h));
+                        cfg.remember_pane(&tid, None, Some(new_h), None, None);
+                    }
+                    w.save_session();
+                }
+            }));
+        }
     }
 
     // -- subagent workflow timeline & synchronized scroll ----------------
-    fn wire_workflow_bar(
-        self: &Rc<Self>,
-        wf_mark_btn: &gtk::Button,
-        wf_demo_btn: &gtk::Button,
-        wf_sync_toggle: &gtk::ToggleButton,
-    ) {
-        {
-            let weak = WindowWeak::from(self);
-            wf_mark_btn.connect_clicked(move |_| {
-                if let Some(w) = weak.upgrade() {
-                    let seq = w.next_mark_seq.get();
-                    w.next_mark_seq.set(seq + 1);
-                    let step_id = format!("M{seq}");
-                    w.mark_workflow_step_all(
-                        &step_id,
-                        &format!("Checkpoint {seq}"),
-                        MarkerKind::Task,
-                    );
-                }
-            });
-        }
-        {
-            let weak = WindowWeak::from(self);
-            wf_demo_btn.connect_clicked(move |_| {
-                if let Some(w) = weak.upgrade() {
-                    w.launch_demo_subagent_workflow();
-                }
-            });
-        }
-        {
-            let weak = WindowWeak::from(self);
-            wf_sync_toggle.connect_toggled(move |btn| {
-                if let Some(w) = weak.upgrade() {
-                    w.config
-                        .borrow_mut()
-                        .set("sync-scroll", Value::Bool(btn.is_active()));
-                }
-            });
-        }
-    }
-
-    fn on_pane_scrolled(
-        &self,
-        source_term: &Rc<TerminalWidget>,
-        step_opt: Option<String>,
-        ts_opt: Option<u64>,
-        at_bottom: bool,
-    ) {
-        if !self.config.borrow().get_bool("sync-scroll") {
-            return;
-        }
-        let Some(layout) = self.active_layout() else {
-            return;
-        };
-        let tab_idx = layout.strip.selected();
-        let siblings: Vec<Rc<TerminalWidget>> = {
-            let tabs = layout.tabs.borrow();
-            let Some(tab) = tabs.get(tab_idx) else { return };
-            let out: Vec<Rc<TerminalWidget>> = tab
-                .terms
-                .borrow()
-                .iter()
-                .filter(|t| !Rc::ptr_eq(t, source_term))
-                .cloned()
-                .collect();
-            out
-        };
-        if siblings.is_empty() {
-            return;
-        }
-        if at_bottom {
-            *self.active_workflow_step.borrow_mut() = None;
-            for sib in siblings {
-                sib.scroll_to_bottom();
+    fn wire_workflow_bar(self: &Rc<Self>, wf_mark_btn: &gtk::Button) {
+        let weak = WindowWeak::from(self);
+        wf_mark_btn.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade() {
+                let seq = w.next_mark_seq.get();
+                w.next_mark_seq.set(seq + 1);
+                let step_id = format!("M{seq}");
+                w.mark_workflow_step_all(&step_id, &format!("Checkpoint {seq}"), MarkerKind::Task);
             }
-            self.update_workflow_bar();
-            return;
-        }
-        *self.active_workflow_step.borrow_mut() = step_opt.clone();
-        for sib in siblings {
-            let mut matched = false;
-            if let Some(ref step) = step_opt {
-                matched = sib.scroll_to_step(step);
-            }
-            if !matched {
-                if let Some(ts) = ts_opt {
-                    sib.scroll_to_timestamp(ts, step_opt.clone());
-                }
-            }
-        }
-        self.update_workflow_bar();
+        });
     }
 
     pub fn jump_to_workflow_step(&self, step_id: &str) {
-        let Some(layout) = self.active_layout() else {
+        self.jump_to_workflow_step_for_origin(step_id, &PaneOrigin::default());
+    }
+
+    pub fn jump_to_workflow_step_for_origin(&self, step_id: &str, origin: &PaneOrigin) {
+        let Some((layout, tab_idx)) = self.resolve_mother_tab(origin).or_else(|| {
+            let l = self.active_layout()?;
+            let idx = l.strip.selected();
+            Some((l, idx))
+        }) else {
             return;
         };
-        let tab_idx = layout.strip.selected();
         let terms: Vec<Rc<TerminalWidget>> = {
             let tabs = layout.tabs.borrow();
             let Some(tab) = tabs.get(tab_idx) else { return };
@@ -1560,7 +1760,7 @@ impl Window {
             out
         };
         if step_id.eq_ignore_ascii_case("live") {
-            self.jump_to_live();
+            self.jump_to_live_for_origin(origin);
             return;
         }
         *self.active_workflow_step.borrow_mut() = Some(step_id.to_string());
@@ -1582,10 +1782,17 @@ impl Window {
     }
 
     pub fn jump_to_live(&self) {
-        let Some(layout) = self.active_layout() else {
+        self.jump_to_live_for_origin(&PaneOrigin::default());
+    }
+
+    pub fn jump_to_live_for_origin(&self, origin: &PaneOrigin) {
+        let Some((layout, tab_idx)) = self.resolve_mother_tab(origin).or_else(|| {
+            let l = self.active_layout()?;
+            let idx = l.strip.selected();
+            Some((l, idx))
+        }) else {
             return;
         };
-        let tab_idx = layout.strip.selected();
         let terms: Vec<Rc<TerminalWidget>> = {
             let tabs = layout.tabs.borrow();
             let Some(tab) = tabs.get(tab_idx) else { return };
@@ -1600,10 +1807,23 @@ impl Window {
     }
 
     pub fn mark_workflow_step_all(&self, step_id: &str, label: &str, kind: MarkerKind) {
-        let Some(layout) = self.active_layout() else {
+        self.mark_workflow_step_for_origin(step_id, label, kind, &PaneOrigin::default());
+    }
+
+    pub fn mark_workflow_step_for_origin(
+        &self,
+        step_id: &str,
+        label: &str,
+        kind: MarkerKind,
+        origin: &PaneOrigin,
+    ) {
+        let Some((layout, tab_idx)) = self.resolve_mother_tab(origin).or_else(|| {
+            let l = self.active_layout()?;
+            let idx = l.strip.selected();
+            Some((l, idx))
+        }) else {
             return;
         };
-        let tab_idx = layout.strip.selected();
         let terms: Vec<Rc<TerminalWidget>> = {
             let tabs = layout.tabs.borrow();
             let Some(tab) = tabs.get(tab_idx) else { return };
@@ -1618,10 +1838,6 @@ impl Window {
 
     pub fn update_workflow_bar(&self) {
         let show_pref = self.config.borrow().get_bool("show-workflow-bar");
-        let sync_on = self.config.borrow().get_bool("sync-scroll");
-        if self.wf_sync_toggle.is_active() != sync_on {
-            self.wf_sync_toggle.set_active(sync_on);
-        }
         let Some(layout) = self.active_layout() else {
             self.workflow_bar.set_visible(false);
             return;
@@ -1661,7 +1877,12 @@ impl Window {
             }
         }
 
-        let visible = show_pref && (terms.len() > 1 || !unique_steps.is_empty());
+        let clean_mode = self.config.borrow().get_bool("clean-mode");
+        let visible = if clean_mode {
+            show_pref && !unique_steps.is_empty()
+        } else {
+            show_pref && (terms.len() > 1 || !unique_steps.is_empty())
+        };
         self.workflow_bar.set_visible(visible);
         if !visible {
             return;
@@ -1915,8 +2136,62 @@ impl Window {
         layout: &Rc<RunningLayout>,
         cwd: Option<PathBuf>,
     ) {
-        let term = self.spawn_one(cwd);
-        self.add_tab_into(layout, vec![term], None, true);
+        let upcoming_tab_id = self.next_tab_id.get();
+        let term = self.spawn_one_in_tab(cwd, Some(upcoming_tab_id));
+        self.add_tab_into(layout, vec![term], None, None, true);
+    }
+
+    pub fn toggle_active_tab_brain(self: &Rc<Self>) {
+        let Some(layout) = self.active_layout() else {
+            return;
+        };
+        let index = layout.strip.selected();
+        let next = {
+            let tabs = layout.tabs.borrow();
+            let Some(tab) = tabs.get(index) else { return };
+            let next_val = !tab.has_brain.get();
+            tab.set_has_brain(next_val);
+            next_val
+        };
+        self.config.borrow_mut().set(
+            "workspace-mode",
+            Value::String(if next { "brain" } else { "terminals" }.into()),
+        );
+        self.apply_pane_chrome_for_tab(&layout, index);
+        self.record_layout_in_history(&layout);
+        self.save_session();
+        self.update_statusbar();
+        self.update_workflow_bar();
+    }
+
+    pub fn set_active_tab_brain(self: &Rc<Self>, enabled: bool) {
+        self.set_tab_brain_for_origin(enabled, &PaneOrigin::default());
+    }
+
+    pub fn set_tab_brain_for_origin(self: &Rc<Self>, enabled: bool, origin: &PaneOrigin) {
+        self.config.borrow_mut().set(
+            "workspace-mode",
+            Value::String(if enabled { "brain" } else { "terminals" }.into()),
+        );
+        let Some((layout, index)) = self.resolve_mother_tab(origin).or_else(|| {
+            let l = self.active_layout()?;
+            let idx = l.strip.selected();
+            Some((l, idx))
+        }) else {
+            return;
+        };
+        {
+            let tabs = layout.tabs.borrow();
+            if let Some(tab) = tabs.get(index) {
+                tab.set_has_brain(enabled);
+            }
+        }
+        self.apply_pane_chrome_for_tab(&layout, index);
+        self.record_layout_in_history(&layout);
+        self.save_session();
+        self.update_statusbar();
+        self.update_workflow_bar();
+        self.write_panes_metadata();
     }
 
     fn add_tab_into(
@@ -1924,6 +2199,7 @@ impl Window {
         layout: &Rc<RunningLayout>,
         terms: Vec<Rc<TerminalWidget>>,
         fixed_title: Option<String>,
+        has_brain_opt: Option<bool>,
         select: bool,
     ) {
         let tab_id = self.next_tab_id.get();
@@ -1934,15 +2210,60 @@ impl Window {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Terminal".to_string());
 
+        let (default_has_brain, default_card_h) = {
+            let cfg = self.config.borrow();
+            (
+                cfg.get_str("workspace-mode") == "brain",
+                (cfg.get_i64("subagent-height").max(140) as i32).clamp(140, 1200),
+            )
+        };
+        let initial_has_brain = has_brain_opt.unwrap_or(default_has_brain);
+
         let weak_win = WindowWeak::from(self);
+        let weak_win2 = WindowWeak::from(self);
+        let layout_id = layout.id;
         let tab = Tab::new(
             tab_id,
             initial_title,
             fixed_title.filter(|s| !s.is_empty()),
             terms.clone(),
+            initial_has_brain,
+            default_card_h,
             Rc::new(move || {
                 if let Some(w) = weak_win.upgrade() {
-                    w.split(gtk::Orientation::Horizontal);
+                    if let Some((l, idx)) = w.find_tab_by_id(tab_id) {
+                        w.split_into_tab(&l, idx, None, false, None);
+                    } else {
+                        w.split(gtk::Orientation::Horizontal);
+                    }
+                }
+            }),
+            Rc::new(move |brain_on| {
+                if let Some(w) = weak_win2.upgrade() {
+                    w.config.borrow_mut().set(
+                        "workspace-mode",
+                        Value::String(if brain_on { "brain" } else { "terminals" }.into()),
+                    );
+                    if let Some((l, idx)) = w.find_tab_by_id(tab_id).or_else(|| {
+                        let l = w
+                            .layouts
+                            .borrow()
+                            .iter()
+                            .find(|l| l.id == layout_id)
+                            .cloned()?;
+                        let idx = l.strip.selected();
+                        Some((l, idx))
+                    }) {
+                        if let Some(t) = l.tabs.borrow().get(idx) {
+                            t.rearrange_panes();
+                        }
+                        w.apply_pane_chrome_for_tab(&l, idx);
+                        w.record_layout_in_history(&l);
+                    }
+                    w.save_session();
+                    w.update_statusbar();
+                    w.update_workflow_bar();
+                    w.write_panes_metadata();
                 }
             }),
         );
@@ -2120,17 +2441,381 @@ impl Window {
         for term in tab.terms.borrow().iter() {
             let tid = term.id();
             self.terminals.borrow_mut().remove(&tid);
-            let _ = std::fs::remove_file(crate::paths::mirror_path(&tid));
+            crate::paths::remove_pane_files(&tid);
             term.shutdown();
         }
         layout.stack.remove(&tab.content);
         if layout.tabs.borrow().is_empty() {
-            self.remove_layout_by_id(layout_id, false);
+            if self.layouts.borrow().len() <= 1 {
+                self.record_layout_in_history(&layout);
+                self.write_panes_metadata();
+                self.root.close();
+            } else {
+                self.remove_layout_by_id(layout_id, false);
+                self.write_panes_metadata();
+            }
             return;
         }
+        layout.strip.rebuild();
         let next = index.min(layout.tabs.borrow().len() - 1);
         self.select_tab_in_layout(layout_id, next);
         self.refresh_layouts_sidebar();
+        self.write_panes_metadata();
+    }
+
+    pub fn reorder_tab_in_layout(
+        &self,
+        layout_id: usize,
+        from_idx: usize,
+        to_idx: usize,
+    ) {
+        let Some(layout) = self
+            .layouts
+            .borrow()
+            .iter()
+            .find(|l| l.id == layout_id)
+            .cloned()
+        else {
+            return;
+        };
+        let new_selected = {
+            let mut tabs = layout.tabs.borrow_mut();
+            if from_idx >= tabs.len() || to_idx >= tabs.len() || from_idx == to_idx {
+                return;
+            }
+            let cur_sel = layout.strip.selected();
+            let moved = tabs.remove(from_idx);
+            tabs.insert(to_idx, moved);
+            if cur_sel == from_idx {
+                to_idx
+            } else if from_idx < cur_sel && to_idx >= cur_sel {
+                cur_sel - 1
+            } else if from_idx > cur_sel && to_idx <= cur_sel {
+                cur_sel + 1
+            } else {
+                cur_sel
+            }
+        };
+        layout.strip.set_selected(new_selected);
+        layout.strip.rebuild();
+        self.select_tab_in_layout(layout_id, new_selected);
+        self.record_layout_in_history(&layout);
+        self.save_session();
+    }
+
+    /// Move a live terminal pane (`term_id`) into another existing tab (`Some(target_tab_idx)`)
+    /// or detach it into a brand-new tab (`None`) without restarting its shell or running command.
+    pub fn move_terminal_to_tab(
+        self: &Rc<Self>,
+        term_id: &str,
+        target_layout_id: usize,
+        target_tab_idx: Option<usize>,
+    ) -> bool {
+        let Some(term) = self.find_terminal(term_id) else {
+            return false;
+        };
+        let ptr = Rc::as_ptr(&term);
+        let mut src_info = None;
+        for layout in self.layouts.borrow().iter() {
+            let tabs = layout.tabs.borrow();
+            for (t_idx, tab) in tabs.iter().enumerate() {
+                if let Some(p_idx) = tab
+                    .terms
+                    .borrow()
+                    .iter()
+                    .position(|t| Rc::as_ptr(t) == ptr)
+                {
+                    src_info = Some((layout.clone(), t_idx, p_idx));
+                    break;
+                }
+            }
+            if src_info.is_some() {
+                break;
+            }
+        }
+        let Some((src_layout, src_tab_idx, src_pos)) = src_info else {
+            return false;
+        };
+        let dst_layout = self
+            .layouts
+            .borrow()
+            .iter()
+            .find(|l| l.id == target_layout_id)
+            .cloned()
+            .unwrap_or_else(|| src_layout.clone());
+
+        if Rc::ptr_eq(&src_layout, &dst_layout) {
+            if let Some(dst_idx) = target_tab_idx {
+                if dst_idx == src_tab_idx {
+                    self.focus_terminal(term_id);
+                    return true;
+                }
+            } else if src_layout
+                .tabs
+                .borrow()
+                .get(src_tab_idx)
+                .is_some_and(|t| t.term_count() <= 1)
+            {
+                // Already in its own single-pane tab
+                self.focus_terminal(term_id);
+                return true;
+            }
+        }
+
+        // 1. Detach `term` from `src_tab`
+        let src_tab_became_empty = {
+            let tabs = src_layout.tabs.borrow();
+            let Some(src_tab) = tabs.get(src_tab_idx) else {
+                return false;
+            };
+            let mut closed_brain = false;
+            let empty_after = {
+                let mut terms = src_tab.terms.borrow_mut();
+                if src_pos < terms.len() {
+                    if src_pos == 0 && src_tab.has_brain.get() && terms.len() > 1 {
+                        closed_brain = true;
+                    }
+                    terms.remove(src_pos);
+                }
+                if !terms.is_empty() {
+                    let f = src_tab.focused.get().min(terms.len() - 1);
+                    src_tab.focused.set(f);
+                }
+                terms.is_empty()
+            };
+            if !empty_after {
+                if closed_brain {
+                    src_tab.set_has_brain(false);
+                } else {
+                    src_tab.rearrange_panes();
+                }
+            } else if let Some(parent) = term.pane_box.parent() {
+                if let Some(b) = parent.downcast_ref::<gtk::Box>() {
+                    b.remove(&term.pane_box);
+                } else if let Some(p) = parent.downcast_ref::<gtk::Paned>() {
+                    if p.start_child().as_ref() == Some(term.pane_box.upcast_ref()) {
+                        p.set_start_child(None::<&gtk::Widget>);
+                    } else if p.end_child().as_ref() == Some(term.pane_box.upcast_ref()) {
+                        p.set_end_child(None::<&gtk::Widget>);
+                    }
+                }
+            }
+            empty_after
+        };
+
+        let mut adjusted_dst_tab_idx = target_tab_idx;
+        if src_tab_became_empty {
+            let removed_tab = src_layout.tabs.borrow_mut().remove(src_tab_idx);
+            src_layout.stack.remove(&removed_tab.content);
+            if Rc::ptr_eq(&src_layout, &dst_layout) {
+                if let Some(dst_idx) = adjusted_dst_tab_idx {
+                    if src_tab_idx < dst_idx {
+                        adjusted_dst_tab_idx = Some(dst_idx - 1);
+                    }
+                }
+            }
+        } else {
+            self.apply_pane_chrome_for_tab(&src_layout, src_tab_idx);
+        }
+
+        // 2. Attach `term` into target tab or a brand-new tab
+        match adjusted_dst_tab_idx {
+            Some(dst_idx) if dst_idx < dst_layout.tab_count() => {
+                {
+                    let tabs = dst_layout.tabs.borrow();
+                    let dst_tab = &tabs[dst_idx];
+                    let next_i = {
+                        let mut terms = dst_tab.terms.borrow_mut();
+                        terms.push(term.clone());
+                        terms.len() - 1
+                    };
+                    dst_tab.focused.set(next_i);
+                    dst_tab.rearrange_panes();
+                    dst_tab.scroll_subagent_into_view(next_i);
+                }
+                self.apply_pane_chrome_for_tab(&dst_layout, dst_idx);
+                self.relabel_tab_of(&term);
+                src_layout.strip.rebuild();
+                if !Rc::ptr_eq(&src_layout, &dst_layout) {
+                    dst_layout.strip.rebuild();
+                }
+                self.activate_layout_by_id(dst_layout.id, false);
+                self.select_tab_in_layout(dst_layout.id, dst_idx);
+                term.area.grab_focus();
+            }
+            _ => {
+                src_layout.strip.rebuild();
+                self.add_tab_into(&dst_layout, vec![term.clone()], None, Some(false), true);
+            }
+        }
+
+        self.record_layout_in_history(&dst_layout);
+        self.save_session();
+        self.refresh_layouts_sidebar();
+        self.update_statusbar();
+        self.update_workflow_bar();
+        true
+    }
+
+    /// Intelligently split, align (Horizontal `Left | Right` or Vertical `Top / Bottom`),
+    /// or swap panes when `source_id` is dragged and dropped onto `target_id` at `edge`.
+    pub fn handle_pane_drop_on_pane(
+        self: &Rc<Self>,
+        source_id: &str,
+        target_id: &str,
+        edge: DropEdge,
+    ) -> bool {
+        let (Some(src_term), Some(dst_term)) =
+            (self.find_terminal(source_id), self.find_terminal(target_id))
+        else {
+            return false;
+        };
+        if Rc::ptr_eq(&src_term, &dst_term) {
+            return false;
+        }
+        let src_ptr = Rc::as_ptr(&src_term);
+        let dst_ptr = Rc::as_ptr(&dst_term);
+
+        let mut src_loc = None;
+        let mut dst_loc = None;
+        for layout in self.layouts.borrow().iter() {
+            let tabs = layout.tabs.borrow();
+            for (t_idx, tab) in tabs.iter().enumerate() {
+                for (p_idx, t) in tab.terms.borrow().iter().enumerate() {
+                    if Rc::as_ptr(t) == src_ptr {
+                        src_loc = Some((layout.clone(), t_idx, p_idx));
+                    }
+                    if Rc::as_ptr(t) == dst_ptr {
+                        dst_loc = Some((layout.clone(), t_idx, p_idx));
+                    }
+                }
+            }
+        }
+        let (Some((src_l, src_t, _src_p)), Some((dst_l, dst_t, _dst_p))) = (src_loc, dst_loc)
+        else {
+            return false;
+        };
+
+        // If dropped onto a pane in another tab, move `source_id` into that tab first,
+        // and then align it along `edge` of `target_id`!
+        if !Rc::ptr_eq(&src_l, &dst_l) || src_t != dst_t {
+            self.move_terminal_to_tab(source_id, dst_l.id, Some(dst_t));
+        }
+
+        if let Some(dst_idx) = dst_l.tabs.borrow().iter().position(|tab| {
+            tab.terms
+                .borrow()
+                .iter()
+                .any(|t| Rc::as_ptr(t) == dst_ptr)
+        }) {
+            {
+                let tabs = dst_l.tabs.borrow();
+                if let Some(tab) = tabs.get(dst_idx) {
+                    tab.apply_drop_edge(source_id, target_id, edge);
+                    if let Some(new_pos) = tab
+                        .terms
+                        .borrow()
+                        .iter()
+                        .position(|t| Rc::as_ptr(t) == src_ptr)
+                    {
+                        tab.focused.set(new_pos);
+                    }
+                }
+            }
+            self.apply_pane_chrome_for_tab(&dst_l, dst_idx);
+            dst_l.strip.rebuild();
+            src_term.area.grab_focus();
+            self.record_layout_in_history(&dst_l);
+            self.save_session();
+            self.update_statusbar();
+            self.update_workflow_bar();
+            return true;
+        }
+        false
+    }
+
+    pub fn move_pane_within_tab(
+        self: &Rc<Self>,
+        term: &Rc<TerminalWidget>,
+        delta: i32,
+    ) {
+        let Some(layout) = self.active_layout() else {
+            return;
+        };
+        let tab_idx = layout.strip.selected();
+        let moved_to = {
+            let tabs = layout.tabs.borrow();
+            let Some(tab) = tabs.get(tab_idx) else { return };
+            let ptr = Rc::as_ptr(term);
+            let mut terms = tab.terms.borrow_mut();
+            let n = terms.len();
+            if n < 2 {
+                return;
+            }
+            let Some(pos) = terms.iter().position(|t| Rc::as_ptr(t) == ptr) else {
+                return;
+            };
+            let target = (pos as i32 + delta).rem_euclid(n as i32) as usize;
+            terms.swap(pos, target);
+            tab.focused.set(target);
+            drop(terms);
+            tab.rearrange_panes();
+            tab.scroll_subagent_into_view(target);
+            target
+        };
+        let _ = moved_to;
+        self.apply_pane_chrome_for_tab(&layout, tab_idx);
+        layout.strip.rebuild();
+        term.area.grab_focus();
+        self.record_layout_in_history(&layout);
+        self.save_session();
+        self.update_statusbar();
+        self.update_workflow_bar();
+    }
+
+    pub fn show_move_pane_to_tab_dialog(self: &Rc<Self>, term: &Rc<TerminalWidget>) {
+        let Some(layout) = self.active_layout() else {
+            return;
+        };
+        let term_id = term.id();
+        let cur_tab_idx = layout.strip.selected();
+        let mut labels = vec!["＋ Detach into a brand-new tab".to_string()];
+        let mut target_indices: Vec<Option<usize>> = vec![None];
+        for (idx, tab) in layout.tabs.borrow().iter().enumerate() {
+            if idx == cur_tab_idx {
+                continue;
+            }
+            let title = tab.title.borrow().clone();
+            labels.push(format!("Tab {} — {}", idx + 1, title));
+            target_indices.push(Some(idx));
+        }
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Move Pane #{term_id} to Tab"))
+            .body("Choose the destination tab for this live terminal (or drag its header bar directly onto any tab in the tab bar).")
+            .build();
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let combo = gtk::DropDown::from_strings(&label_refs);
+        combo.set_selected(0);
+        dialog.set_extra_child(Some(&combo));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("move", "Move Pane");
+        dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("move"));
+        dialog.set_close_response("cancel");
+
+        let weak = WindowWeak::from(self);
+        let lid = layout.id;
+        dialog.connect_response(None, move |_, resp| {
+            if resp != "move" {
+                return;
+            }
+            let Some(w) = weak.upgrade() else { return };
+            let sel = combo.selected() as usize;
+            let dst = target_indices.get(sel).copied().flatten();
+            w.move_terminal_to_tab(&term_id, lid, dst);
+        });
+        dialog.present(Some(&self.root));
     }
 
     pub fn cycle_tab(&self, delta: i32) {
@@ -2305,20 +2990,20 @@ impl Window {
         self.split_with_node(orientation, None);
     }
 
-    /// Add a new Sub-Agent terminal into the tab's right-side scrollable
-    /// Sub-Agents panel (`[Brain] | [Sub-Agents 1..30+]`).
+    /// Split the focused terminal horizontally (`gtk::Orientation::Horizontal` = Right)
+    /// or vertically (`gtk::Orientation::Vertical` = Below), or add a sub-agent.
     pub fn split_with_node(
         self: &Rc<Self>,
-        _orientation: gtk::Orientation,
+        orientation: gtk::Orientation,
         custom_node: Option<Value>,
     ) -> Option<Rc<TerminalWidget>> {
         let layout = self.active_layout()?;
         let index = layout.strip.selected();
-        let cwd = {
+        let (cwd, focused_id) = {
             let tabs = layout.tabs.borrow();
             let tab = tabs.get(index)?;
             let term = tab.focused_term()?;
-            term.current_cwd()
+            (term.current_cwd(), term.id())
         };
 
         let new_term = match custom_node {
@@ -2329,6 +3014,7 @@ impl Window {
             }
             None => self.spawn_one(Some(cwd)),
         };
+        let new_id = new_term.id();
 
         let new_idx = {
             let tabs = layout.tabs.borrow();
@@ -2339,7 +3025,19 @@ impl Window {
                 terms.len() - 1
             };
             tab.focused.set(next_i);
-            tab.rearrange_panes();
+            let edge = match orientation {
+                gtk::Orientation::Horizontal => DropEdge::Right,
+                _ => DropEdge::Bottom,
+            };
+            // If focused pane is inside `pane_tree` (or No-Brain mode), split directly at `focused_id` along `edge`!
+            let is_brain_focus =
+                tab.has_brain.get() && tab.terms.borrow().first().is_some_and(|b| b.id() == focused_id);
+            if !is_brain_focus && !focused_id.is_empty() && focused_id != new_id {
+                tab.apply_drop_edge(&new_id, &focused_id, edge);
+            } else {
+                tab.sync_pane_tree(orientation);
+                tab.rearrange_panes();
+            }
             tab.scroll_subagent_into_view(next_i);
             next_i
         };
@@ -2355,13 +3053,16 @@ impl Window {
         Some(new_term)
     }
 
-    /// Swap a sub-agent into `terms[0]` (the left-hand Brain panel).
+    /// Swap a sub-agent into `terms[0]` (the left-hand Brain panel) and ensure Brain mode is active.
     pub fn promote_to_brain(self: &Rc<Self>, term: &Rc<TerminalWidget>) {
         let ptr = Rc::as_ptr(term);
-        let Some(layout) = self.active_layout() else {
+        let Some((layout, index)) = self.find_tab_of_term(term).or_else(|| {
+            let l = self.active_layout()?;
+            let idx = l.strip.selected();
+            Some((l, idx))
+        }) else {
             return;
         };
-        let index = layout.strip.selected();
         let swapped = {
             let tabs = layout.tabs.borrow();
             let Some(tab) = tabs.get(index) else { return };
@@ -2370,22 +3071,28 @@ impl Window {
                 .borrow()
                 .iter()
                 .position(|t| Rc::as_ptr(t) == ptr);
-            if let Some(pos) = pos.filter(|&p| p > 0) {
-                tab.terms.borrow_mut().swap(0, pos);
+            if let Some(pos) = pos {
+                if pos > 0 {
+                    tab.terms.borrow_mut().swap(0, pos);
+                }
                 tab.focused.set(0);
-                tab.rearrange_panes();
+                tab.set_has_brain(true);
                 true
             } else {
                 false
             }
         };
         if swapped {
+            self.config
+                .borrow_mut()
+                .set("workspace-mode", Value::String("brain".into()));
             self.apply_pane_chrome_for_tab(&layout, index);
             term.area.grab_focus();
             self.record_layout_in_history(&layout);
             self.save_session();
             self.update_statusbar();
             self.update_workflow_bar();
+            self.write_panes_metadata();
         }
     }
 
@@ -2450,9 +3157,13 @@ impl Window {
             let Some(tab) = tabs.get(tab_idx) else {
                 return;
             };
+            let mut closed_brain = false;
             let next_term = {
                 let mut terms = tab.terms.borrow_mut();
                 if let Some(pos) = terms.iter().position(|t| Rc::as_ptr(t) == ptr) {
+                    if pos == 0 && tab.has_brain.get() && terms.len() > 1 {
+                        closed_brain = true;
+                    }
                     terms.remove(pos);
                 }
                 if !terms.is_empty() {
@@ -2463,7 +3174,11 @@ impl Window {
                     None
                 }
             };
-            tab.rearrange_panes();
+            if closed_brain {
+                tab.set_has_brain(false);
+            } else {
+                tab.rearrange_panes();
+            }
             next_term
         };
 
@@ -2525,8 +3240,154 @@ impl Window {
         self.terminals.borrow().get(id).cloned()
     }
 
+    /// Locate the `(RunningLayout, tab_index)` that currently owns `term`.
+    pub fn find_tab_of_term(
+        &self,
+        term: &Rc<TerminalWidget>,
+    ) -> Option<(Rc<RunningLayout>, usize)> {
+        let ptr = Rc::as_ptr(term);
+        for layout in self.layouts.borrow().iter() {
+            let tabs = layout.tabs.borrow();
+            for (tab_idx, tab) in tabs.iter().enumerate() {
+                if tab.terms.borrow().iter().any(|t| Rc::as_ptr(t) == ptr) {
+                    return Some((layout.clone(), tab_idx));
+                }
+            }
+        }
+        None
+    }
+
+    /// Locate the `(RunningLayout, tab_index)` that currently owns a pane with `pane_id`
+    /// (matching current `id` or original `spawn_id`, so renaming never loses mother-tab affinity).
+    pub fn find_tab_of_pane(&self, pane_id: &str) -> Option<(Rc<RunningLayout>, usize)> {
+        let pid = pane_id.trim();
+        if pid.is_empty() {
+            return None;
+        }
+        for layout in self.layouts.borrow().iter() {
+            let tabs = layout.tabs.borrow();
+            for (tab_idx, tab) in tabs.iter().enumerate() {
+                if tab
+                    .terms
+                    .borrow()
+                    .iter()
+                    .any(|t| t.id() == pid || t.spawn_id == pid)
+                {
+                    return Some((layout.clone(), tab_idx));
+                }
+            }
+        }
+        None
+    }
+
+    /// Locate the `(RunningLayout, tab_index)` whose stable `Tab.id == tab_id`.
+    pub fn find_tab_by_id(&self, tab_id: usize) -> Option<(Rc<RunningLayout>, usize)> {
+        for layout in self.layouts.borrow().iter() {
+            let tabs = layout.tabs.borrow();
+            for (tab_idx, tab) in tabs.iter().enumerate() {
+                if tab.id == tab_id {
+                    return Some((layout.clone(), tab_idx));
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve the caller's mother tab from `PaneOrigin` (`CHOAB_PANE_ID` / `--from-pane`
+    /// first, then `CHOAB_TAB_ID` / `--tab-id`). Returns `None` when called externally
+    /// outside any Choab pane.
+    pub fn resolve_mother_tab(&self, origin: &PaneOrigin) -> Option<(Rc<RunningLayout>, usize)> {
+        if let Some(ref pid) = origin.pane_id {
+            if let Some(loc) = self.find_tab_of_pane(pid) {
+                return Some(loc);
+            }
+        }
+        if let Some(tid) = origin.tab_id {
+            if let Some(loc) = self.find_tab_by_id(tid) {
+                return Some(loc);
+            }
+        }
+        None
+    }
+
+    /// Find a terminal strictly inside one specific tab, matching either its unique `id`
+    /// or its tab-local `alias` / original `spawn_id`.
+    pub fn find_terminal_in_tab(
+        &self,
+        layout: &Rc<RunningLayout>,
+        tab_idx: usize,
+        query: &str,
+    ) -> Option<Rc<TerminalWidget>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let tabs = layout.tabs.borrow();
+        let tab = tabs.get(tab_idx)?;
+        let terms = tab.terms.borrow();
+        if let Some(exact) = terms.iter().find(|t| t.id() == q) {
+            return Some(exact.clone());
+        }
+        terms
+            .iter()
+            .find(|t| t.alias() == q || t.spawn_id == q)
+            .cloned()
+    }
+
+    /// Tab-contained terminal lookup:
+    /// - When `origin` resolves to a mother tab, searches **strictly within that mother tab**
+    ///   (never leaking across tabs).
+    /// - When `origin` is empty (external CLI), searches the active tab first, then globally.
+    pub fn find_terminal_for_origin(
+        &self,
+        query: &str,
+        origin: &PaneOrigin,
+    ) -> Option<Rc<TerminalWidget>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        if let Some((layout, tab_idx)) = self.resolve_mother_tab(origin) {
+            return self.find_terminal_in_tab(&layout, tab_idx, q);
+        }
+        if let Some(layout) = self.active_layout() {
+            let idx = layout.strip.selected();
+            if let Some(t) = self.find_terminal_in_tab(&layout, idx, q) {
+                return Some(t);
+            }
+        }
+        self.find_terminal(q)
+    }
+
+    /// Allocate a globally unique pane id for a new pane (appending `-2`, `-3`, … when
+    /// another tab already uses `requested`), while callers can still address it by its
+    /// local alias inside its mother tab.
+    pub fn allocate_unique_pane_id(&self, requested: &str) -> String {
+        let raw = requested.trim();
+        if raw.is_empty() {
+            return String::new();
+        }
+        let base = if raw == "queen" { "main" } else { raw };
+        let terms = self.terminals.borrow();
+        if !terms.contains_key(base) {
+            return base.to_string();
+        }
+        let mut n = 2usize;
+        loop {
+            let candidate = format!("{base}-{n}");
+            if !terms.contains_key(&candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
     pub fn focus_terminal(self: &Rc<Self>, id: &str) -> bool {
-        let Some(term) = self.find_terminal(id) else {
+        self.focus_terminal_for_origin(id, &PaneOrigin::default())
+    }
+
+    pub fn focus_terminal_for_origin(self: &Rc<Self>, id: &str, origin: &PaneOrigin) -> bool {
+        let Some(term) = self.find_terminal_for_origin(id, origin) else {
             return false;
         };
         let ptr = Rc::as_ptr(&term);
@@ -2565,9 +3426,112 @@ impl Window {
         true
     }
 
-    /// Ensure a pane with `id` exists in the active tab (splitting the focused
-    /// pane if `id` is not found yet), optionally setting its title and running
-    /// a command.
+    pub fn split_into_tab(
+        self: &Rc<Self>,
+        layout: &Rc<RunningLayout>,
+        tab_index: usize,
+        custom_node: Option<Value>,
+        ensure_brain: bool,
+        brain_pane_id: Option<&str>,
+    ) -> Option<Rc<TerminalWidget>> {
+        let (cwd, tab_id, resolved_creator) = {
+            let tabs = layout.tabs.borrow();
+            let tab = tabs.get(tab_index)?;
+            let term = tab.focused_term()?;
+            let creator = brain_pane_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    if ensure_brain || tab.has_brain.get() {
+                        tab.terms.borrow().first().map(|t| t.id())
+                    } else {
+                        None
+                    }
+                });
+            (term.current_cwd(), tab.id, creator)
+        };
+
+        let new_term = match custom_node {
+            Some(mut node) => {
+                if let Some(obj) = node.as_object_mut() {
+                    obj.entry("tab_id").or_insert_with(|| json!(tab_id));
+                    if let Some(ref creator) = resolved_creator {
+                        obj.entry("creator_pane").or_insert_with(|| json!(creator));
+                    }
+                }
+                let term = self.spawner().spawn(&node);
+                self.register_terminal(&term);
+                term
+            }
+            None => {
+                if let Some(ref creator) = resolved_creator {
+                    let node = json!({
+                        "type": "term",
+                        "cwd": cwd.to_string_lossy(),
+                        "command": "",
+                        "mode": "skip",
+                        "tab_id": tab_id,
+                        "creator_pane": creator,
+                    });
+                    let term = self.spawner().spawn(&node);
+                    self.register_terminal(&term);
+                    term
+                } else {
+                    self.spawn_one_in_tab(Some(cwd), Some(tab_id))
+                }
+            }
+        };
+
+        {
+            let tabs = layout.tabs.borrow();
+            let tab = &tabs[tab_index];
+            let next_i = {
+                let mut terms = tab.terms.borrow_mut();
+                // If this tab is transitioning into Brain mode because a specific pane
+                // spawned a sub-agent, ensure that calling pane becomes the Brain (index 0).
+                if ensure_brain && !tab.has_brain.get() {
+                    if let Some(bpid) = brain_pane_id.map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(pos) = terms
+                            .iter()
+                            .position(|t| t.id() == bpid || t.spawn_id == bpid)
+                        {
+                            if pos > 0 {
+                                terms.swap(0, pos);
+                            }
+                        }
+                    }
+                }
+                terms.push(new_term.clone());
+                terms.len() - 1
+            };
+            if ensure_brain && !tab.has_brain.get() {
+                tab.set_has_brain(true);
+            } else {
+                tab.rearrange_panes();
+            }
+            if layout.strip.selected() == tab_index {
+                tab.focused.set(next_i);
+                tab.scroll_subagent_into_view(next_i);
+            }
+        }
+        self.apply_pane_chrome_for_tab(layout, tab_index);
+        layout.strip.rebuild();
+        if self.active_layout_id.get() == layout.id && layout.strip.selected() == tab_index {
+            new_term.area.grab_focus();
+        }
+        self.record_layout_in_history(layout);
+        self.save_session();
+        self.refresh_layouts_sidebar();
+        self.update_statusbar();
+        self.update_workflow_bar();
+        self.write_panes_metadata();
+        Some(new_term)
+    }
+
+    /// Ensure a pane with `id` exists inside the caller's mother tab (or the active tab
+    /// when invoked externally), optionally setting its title and running a command.
+    #[allow(dead_code)]
     pub fn ensure_pane(
         self: &Rc<Self>,
         id: &str,
@@ -2576,9 +3540,29 @@ impl Window {
         title: Option<String>,
         orientation: Option<gtk::Orientation>,
     ) -> Rc<TerminalWidget> {
+        self.ensure_pane_for_origin(id, cwd, cmd, title, orientation, &PaneOrigin::default())
+    }
+
+    pub fn ensure_pane_for_origin(
+        self: &Rc<Self>,
+        id: &str,
+        cwd: Option<PathBuf>,
+        cmd: Option<String>,
+        title: Option<String>,
+        orientation: Option<gtk::Orientation>,
+        origin: &PaneOrigin,
+    ) -> Rc<TerminalWidget> {
         let clean_id = id.trim();
+        let mother = self.resolve_mother_tab(origin);
+
+        // 1. Search strictly within mother tab (or active/global when called externally).
         if !clean_id.is_empty() {
-            if let Some(existing) = self.find_terminal(clean_id) {
+            let existing = if let Some((ref m_layout, m_tab_idx)) = mother {
+                self.find_terminal_in_tab(m_layout, m_tab_idx, clean_id)
+            } else {
+                self.find_terminal_for_origin(clean_id, origin)
+            };
+            if let Some(existing) = existing {
                 if let Some(ref t) = title {
                     if !t.trim().is_empty() {
                         existing.set_status_caption(t);
@@ -2589,12 +3573,14 @@ impl Window {
                         existing.queue_input(format!("{c}\r"));
                     }
                 }
-                self.focus_terminal(clean_id);
+                self.update_statusbar();
                 self.update_workflow_bar();
+                self.write_panes_metadata();
                 return existing;
             }
         }
 
+        // 2. Ensure a window tab exists if there are none yet.
         if self.layouts.borrow().is_empty() {
             self.new_tab(cwd.clone());
         } else if self
@@ -2604,66 +3590,220 @@ impl Window {
             self.new_tab(cwd.clone());
         }
 
-        let dir = cwd.unwrap_or_else(|| self.focused_cwd());
-        let command_str = cmd.unwrap_or_default();
-        let title_str = title.unwrap_or_default();
-
-        // Smart auto-orientation: split horizontally if focused pane is wider than tall
-        let orient = orientation.unwrap_or_else(|| {
-            if let Some(focused) = self.active_layout().and_then(|l| l.focused_terminal()) {
-                let w = focused.pane_box.width();
-                let h = focused.pane_box.height();
-                if w > 0 && h > 0 && (w as f64) < (h as f64) * 1.15 {
-                    gtk::Orientation::Vertical
-                } else {
-                    gtk::Orientation::Horizontal
-                }
+        // 3. Target tab: ALWAYS the caller's mother tab when known, else the active tab.
+        let target_loc = mother.or_else(|| {
+            let layout = self.active_layout()?;
+            let idx = layout.strip.selected();
+            if idx < layout.tab_count() {
+                Some((layout, idx))
             } else {
-                gtk::Orientation::Horizontal
+                None
             }
         });
 
-        let node = json!({
+        let dir = cwd.unwrap_or_else(|| {
+            if let Some((ref t_layout, t_idx)) = target_loc {
+                if let Some(tab) = t_layout.tabs.borrow().get(t_idx) {
+                    if let Some(bpid) = origin.pane_id.as_deref() {
+                        if let Some(caller_term) = tab
+                            .terms
+                            .borrow()
+                            .iter()
+                            .find(|t| t.id() == bpid || t.spawn_id == bpid)
+                        {
+                            return caller_term.current_cwd();
+                        }
+                    }
+                    if let Some(first) = tab.terms.borrow().first() {
+                        return first.current_cwd();
+                    }
+                }
+            }
+            self.focused_cwd()
+        });
+        let command_str = cmd.unwrap_or_default();
+        let title_str = title.unwrap_or_default();
+        let _ = orientation;
+
+        let unique_id = self.allocate_unique_pane_id(clean_id);
+        let alias = if clean_id.is_empty() {
+            unique_id.clone()
+        } else if clean_id == "queen" {
+            "main".to_string()
+        } else {
+            clean_id.to_string()
+        };
+
+        let mut node = json!({
             "type": "term",
-            "id": clean_id,
+            "id": unique_id,
+            "alias": alias,
             "title": title_str,
             "cwd": dir.to_string_lossy(),
             "command": command_str,
             "mode": if command_str.trim().is_empty() { "skip" } else { "run" },
         });
 
-        if let Some(term) = self.split_with_node(orient, Some(node.clone())) {
+        // 4. Spawn directly into the mother tab (or active tab for external callers).
+        if let Some((target_layout, target_tab_idx)) = target_loc {
+            let ensure_brain = !origin.is_empty()
+                || target_layout
+                    .tabs
+                    .borrow()
+                    .get(target_tab_idx)
+                    .is_some_and(|t| t.has_brain.get());
+            if let Some(term) = self.split_into_tab(
+                &target_layout,
+                target_tab_idx,
+                Some(node.clone()),
+                ensure_brain,
+                origin.pane_id.as_deref(),
+            ) {
+                return term;
+            }
+        }
+
+        if let Some(term) = self.split_with_node(gtk::Orientation::Horizontal, Some(node.clone()))
+        {
+            self.write_panes_metadata();
             return term;
         }
 
+        let upcoming_tab_id = self.next_tab_id.get();
+        if let Some(obj) = node.as_object_mut() {
+            obj.insert("tab_id".into(), json!(upcoming_tab_id));
+        }
         let term = self.spawner().spawn(&node);
         self.register_terminal(&term);
         let layout = self
             .active_layout()
             .unwrap_or_else(|| self.add_layout("Layout", None, None));
-        self.add_tab_into(&layout, vec![term.clone()], None, true);
+        self.add_tab_into(&layout, vec![term.clone()], None, None, true);
+        self.write_panes_metadata();
         term
     }
 
+    /// Write full cross-tab metadata for all panes to `$XDG_RUNTIME_DIR/choab-terminal/panes.json`
+    /// so every Brain / sub-agent can strictly scope discovery and reports to its own mother tab.
+    pub fn write_panes_metadata(&self) {
+        let mut entries = Vec::new();
+        let active_lid = self.active_layout_id.get();
+        for layout in self.layouts.borrow().iter() {
+            let l_name = layout.name.borrow().clone();
+            let l_active = layout.id == active_lid;
+            let sel_tab = layout.strip.selected();
+            for (t_idx, tab) in layout.tabs.borrow().iter().enumerate() {
+                let t_title = tab.title.borrow().clone();
+                let has_brain = tab.has_brain.get();
+                let focused_idx = tab.focused.get();
+                let tab_terms = tab.terms.borrow();
+                let brain_pane_id = tab_terms
+                    .first()
+                    .map(|t| t.id())
+                    .unwrap_or_default();
+                for (p_idx, term) in tab_terms.iter().enumerate() {
+                    let role = if has_brain {
+                        if p_idx == 0 {
+                            "brain"
+                        } else {
+                            "subagent"
+                        }
+                    } else {
+                        "terminal"
+                    };
+                    let (busy, proc_name, cmdline) = term.foreground_process_info();
+                    let cwd = term.current_cwd().to_string_lossy().to_string();
+                    let status = term.status_caption.borrow().clone();
+                    let model = term.model.borrow().clone();
+                    entries.push(json!({
+                        "id": term.id(),
+                        "alias": term.alias(),
+                        "spawnId": term.spawn_id,
+                        "layoutId": layout.id,
+                        "layout": l_name,
+                        "layoutActive": l_active,
+                        "tabId": tab.id,
+                        "tabIndex": t_idx + 1,
+                        "tabTitle": t_title,
+                        "tabActive": l_active && sel_tab == t_idx,
+                        "paneIndex": p_idx + 1,
+                        "focused": l_active && sel_tab == t_idx && focused_idx == p_idx,
+                        "role": role,
+                        "isBrainTab": has_brain,
+                        "brainPaneId": brain_pane_id,
+                        "creatorPaneId": term.creator_pane.borrow().clone(),
+                        "cwd": cwd,
+                        "busy": busy,
+                        "process": proc_name,
+                        "cmdline": cmdline,
+                        "status": status,
+                        "model": model,
+                        "command": term.command.borrow().clone(),
+                    }));
+                }
+            }
+        }
+        if let Ok(payload) = serde_json::to_string_pretty(&entries) {
+            let path = crate::paths::panes_json_path();
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, payload).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn list_panes_summary(&self) -> String {
+        self.list_panes_summary_for_origin(&PaneOrigin::default(), true)
+    }
+
+    pub fn list_panes_summary_for_origin(&self, origin: &PaneOrigin, all_tabs: bool) -> String {
+        self.write_panes_metadata();
+        let mother = if all_tabs {
+            None
+        } else {
+            self.resolve_mother_tab(origin)
+        };
         let mut lines = Vec::new();
         let active_lid = self.active_layout_id.get();
         for layout in self.layouts.borrow().iter() {
             let l_active = if layout.id == active_lid { "*" } else { " " };
             let l_name = layout.name.borrow().clone();
             for (t_idx, tab) in layout.tabs.borrow().iter().enumerate() {
+                if let Some((ref m_layout, m_tidx)) = mother {
+                    if layout.id != m_layout.id || t_idx != m_tidx {
+                        continue;
+                    }
+                }
                 let t_title = tab.title.borrow().clone();
+                let has_brain = tab.has_brain.get();
                 let focused_idx = tab.focused.get();
                 for (p_idx, term) in tab.terms.borrow().iter().enumerate() {
-                    let p_focus = if layout.id == active_lid
+                    let role = if has_brain {
+                        if p_idx == 0 {
+                            "brain"
+                        } else {
+                            "subagent"
+                        }
+                    } else {
+                        "terminal"
+                    };
+                    let (is_busy, proc_name, cmdline) = term.foreground_process_info();
+                    let state_str = if is_busy {
+                        if cmdline.is_empty() {
+                            format!("busy:{proc_name}")
+                        } else {
+                            let short: String = cmdline.chars().take(28).collect();
+                            format!("{proc_name}({short})")
+                        }
+                    } else if layout.id == active_lid
                         && layout.strip.selected() == t_idx
                         && p_idx == focused_idx
                     {
-                        "focused"
+                        "focused".to_string()
                     } else {
-                        "idle"
+                        "idle".to_string()
                     };
-                    let busy = if term.is_busy() { "busy" } else { p_focus };
                     let status = term.status_caption.borrow().clone();
                     let status_col = if status.is_empty() {
                         "-".to_string()
@@ -2681,10 +3821,20 @@ impl Window {
                     } else {
                         steps.join(",")
                     };
+                    let alias = term.alias();
+                    let id_disp = if alias != term.id() {
+                        format!("{}({})", term.id(), alias)
+                    } else {
+                        term.id()
+                    };
                     lines.push(format!(
-                        "{l_active} id={:<10} state={:<7} status={:<18} cwd={:<20} layout={l_name}/{t_title} steps={steps_str}",
-                        term.id(),
-                        busy,
+                        "{l_active} id={:<12} tab={}#{:<2} (tid={}) role={:<8} proc={:<24} status={:<16} cwd={:<22} layout={l_name}/{t_title} steps={steps_str}",
+                        id_disp,
+                        if layout.strip.selected() == t_idx { "*" } else { " " },
+                        t_idx + 1,
+                        tab.id,
+                        role,
+                        state_str,
                         status_col,
                         cwd
                     ));
@@ -2698,11 +3848,178 @@ impl Window {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn stop_terminal_process(self: &Rc<Self>, id: &str) -> bool {
+        self.stop_terminal_process_for_origin(id, &PaneOrigin::default())
+    }
+
+    pub fn stop_terminal_process_for_origin(
+        self: &Rc<Self>,
+        id: &str,
+        origin: &PaneOrigin,
+    ) -> bool {
+        let Some(term) = self.find_terminal_for_origin(id, origin) else {
+            return false;
+        };
+        term.send_interrupt();
+        self.write_panes_metadata();
+        true
+    }
+
+    pub fn close_layout_by_name_or_id(self: &Rc<Self>, target: &str) -> bool {
+        let clean = target.trim();
+        let found_id = self
+            .layouts
+            .borrow()
+            .iter()
+            .find(|l| {
+                l.id.to_string() == clean
+                    || l.name.borrow().eq_ignore_ascii_case(clean)
+                    || l.path
+                        .borrow()
+                        .as_ref()
+                        .and_then(|p| p.file_stem())
+                        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(clean))
+            })
+            .map(|l| l.id);
+        if let Some(lid) = found_id {
+            self.remove_layout_by_id(lid, true);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn move_terminal_by_spec(
+        self: &Rc<Self>,
+        pane_id: &str,
+        target_tab_spec: &str,
+    ) -> bool {
+        self.move_terminal_by_spec_for_origin(pane_id, target_tab_spec, &PaneOrigin::default())
+    }
+
+    pub fn move_terminal_by_spec_for_origin(
+        self: &Rc<Self>,
+        pane_id: &str,
+        target_tab_spec: &str,
+        origin: &PaneOrigin,
+    ) -> bool {
+        let Some(term) = self.find_terminal_for_origin(pane_id, origin) else {
+            return false;
+        };
+        let actual_id = term.id();
+        let Some(layout) = self
+            .find_tab_of_term(&term)
+            .map(|(l, _)| l)
+            .or_else(|| self.active_layout())
+        else {
+            return false;
+        };
+        let spec = target_tab_spec.trim();
+        if spec.is_empty() || spec.eq_ignore_ascii_case("new") || spec == "+" {
+            return self.move_terminal_to_tab(&actual_id, layout.id, None);
+        }
+        // Check 1-based tab number ("1", "2", "tab 2") or tab title match
+        let numeric = spec
+            .trim_start_matches("tab")
+            .trim_start_matches('#')
+            .trim()
+            .parse::<usize>()
+            .ok();
+        if let Some(n) = numeric.filter(|&n| n >= 1 && n <= layout.tab_count()) {
+            return self.move_terminal_to_tab(&actual_id, layout.id, Some(n - 1));
+        }
+        let matched_idx = layout
+            .tabs
+            .borrow()
+            .iter()
+            .position(|t| t.title.borrow().to_lowercase().contains(&spec.to_lowercase()));
+        if let Some(idx) = matched_idx {
+            self.move_terminal_to_tab(&actual_id, layout.id, Some(idx))
+        } else {
+            self.move_terminal_to_tab(&actual_id, layout.id, None)
+        }
+    }
+
+    pub fn list_layouts_summary(&self) -> String {
+        let mut out = String::new();
+        let active_id = self.active_layout_id.get();
+        out.push_str("Running layouts:\n");
+        for l in self.layouts.borrow().iter() {
+            let mark = if l.id == active_id { "*" } else { " " };
+            let doc = self.snapshot_running_layout(l);
+            let (sub, details) = summarize_layout_document(&doc);
+            out.push_str(&format!(
+                "  {mark} [id={}] {} — {}\n",
+                l.id,
+                l.name.borrow(),
+                sub
+            ));
+            for line in details.lines() {
+                out.push_str(&format!("      {line}\n"));
+            }
+        }
+
+        let saved_files = choab_core::layouts::list_layouts();
+        out.push_str(&format!(
+            "\nSaved layout files ({} in {}):\n",
+            saved_files.len(),
+            choab_core::layouts::default_dir().display()
+        ));
+        for path in saved_files {
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "layout".into());
+            if let Ok(doc) = choab_core::layouts::read_file(&path) {
+                let (sub, details) = summarize_layout_document(&doc);
+                out.push_str(&format!("  • {} ({}) — {}\n", name, path.display(), sub));
+                for line in details.lines() {
+                    out.push_str(&format!("      {line}\n"));
+                }
+            }
+        }
+
+        let recents = self.config.borrow().recent_layouts();
+        if !recents.is_empty() {
+            out.push_str(&format!("\nPrevious / recent layouts ({}):\n", recents.len()));
+            for entry in recents {
+                let name = entry.get("name").and_then(Value::as_str).unwrap_or("layout");
+                let updated = entry.get("updated").and_then(Value::as_str).unwrap_or("");
+                if let Some(doc) = entry.get("document") {
+                    let (sub, _) = summarize_layout_document(doc);
+                    out.push_str(&format!("  • {name} — {sub} ({updated})\n"));
+                }
+            }
+        }
+
+        let ws = self.config.borrow().workspaces().clone();
+        if !ws.is_empty() {
+            out.push_str(&format!("\nSaved workspaces ({}):\n", ws.len()));
+            for (name, entry) in &ws {
+                let created = entry.get("created").and_then(Value::as_str).unwrap_or("");
+                let tabs_len = entry
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(1);
+                out.push_str(&format!(
+                    "  • {name} — {tabs_len} tab{} ({created})\n",
+                    if tabs_len == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        out
+    }
+
+    #[allow(dead_code)]
     pub fn type_into(self: &Rc<Self>, id: &str, text: &str, press_enter: bool) -> bool {
         self.type_into_with_step(id, text, press_enter, None, None);
         true
     }
 
+    #[allow(dead_code)]
     pub fn type_into_with_step(
         self: &Rc<Self>,
         id: &str,
@@ -2711,21 +4028,36 @@ impl Window {
         explicit_step: Option<&str>,
         caller_cwd: Option<PathBuf>,
     ) -> String {
+        self.type_into_with_step_for_origin(
+            id,
+            text,
+            press_enter,
+            explicit_step,
+            caller_cwd,
+            &PaneOrigin::default(),
+        )
+    }
+
+    pub fn type_into_with_step_for_origin(
+        self: &Rc<Self>,
+        id: &str,
+        text: &str,
+        press_enter: bool,
+        explicit_step: Option<&str>,
+        caller_cwd: Option<PathBuf>,
+        origin: &PaneOrigin,
+    ) -> String {
         let term = self
-            .find_terminal(id)
-            .unwrap_or_else(|| self.ensure_pane(id, caller_cwd, None, None, None));
+            .find_terminal_for_origin(id, origin)
+            .unwrap_or_else(|| {
+                self.ensure_pane_for_origin(id, caller_cwd, None, None, None, origin)
+            });
+        let actual_id = term.id();
         let mut stamped_step = String::new();
-        if (press_enter || explicit_step.is_some()) && !text.trim().is_empty() {
-            let step_id = match explicit_step.filter(|s| !s.trim().is_empty()) {
-                Some(s) => s.trim().to_string(),
-                None => {
-                    let seq = self.next_mark_seq.get();
-                    self.next_mark_seq.set(seq + 1);
-                    format!("S{seq}")
-                }
-            };
+        if let Some(s) = explicit_step.map(str::trim).filter(|s| !s.is_empty()) {
+            let step_id = s.to_string();
             stamped_step = step_id.clone();
-            let label: String = format!("{id}: {}", text.trim()).chars().take(28).collect();
+            let label: String = format!("{actual_id}: {}", text.trim()).chars().take(28).collect();
             // Stamp synchronized checkpoint across all panes in the tab that owns `term`
             let ptr = Rc::as_ptr(&term);
             for layout in self.layouts.borrow().iter() {
@@ -2744,35 +4076,46 @@ impl Window {
             text.to_string()
         };
         term.queue_input(payload);
-        self.focus_terminal(id);
+        // Only focus `term` if it is in the currently active tab — never yank focus
+        // away from the user's active tab when a background mother tab runs commands!
+        if let Some(layout) = self.active_layout() {
+            let cur_tab_idx = layout.strip.selected();
+            let in_active_tab = layout
+                .tabs
+                .borrow()
+                .get(cur_tab_idx)
+                .is_some_and(|tab| {
+                    tab.terms
+                        .borrow()
+                        .iter()
+                        .any(|t| Rc::ptr_eq(t, &term))
+                });
+            if in_active_tab {
+                self.focus_terminal(&actual_id);
+            }
+        }
+        self.write_panes_metadata();
         self.update_workflow_bar();
         stamped_step
     }
 
+    #[allow(dead_code)]
     pub fn set_terminal_title(self: &Rc<Self>, id: &str, title: &str) -> bool {
+        self.set_terminal_title_for_origin(id, title, &PaneOrigin::default())
+    }
+
+    pub fn set_terminal_title_for_origin(
+        self: &Rc<Self>,
+        id: &str,
+        title: &str,
+        origin: &PaneOrigin,
+    ) -> bool {
         let term = self
-            .find_terminal(id)
-            .unwrap_or_else(|| self.ensure_pane(id, None, None, Some(title.to_string()), None));
+            .find_terminal_for_origin(id, origin)
+            .unwrap_or_else(|| {
+                self.ensure_pane_for_origin(id, None, None, Some(title.to_string()), None, origin)
+            });
         term.set_status_caption(title);
-        let kind = MarkerKind::from_str(title);
-        let step_id = title
-            .split_whitespace()
-            .next()
-            .unwrap_or(id)
-            .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-            .to_string();
-        if !step_id.is_empty() {
-            let ptr = Rc::as_ptr(&term);
-            for layout in self.layouts.borrow().iter() {
-                for tab in layout.tabs.borrow().iter() {
-                    if tab.terms.borrow().iter().any(|t| Rc::as_ptr(t) == ptr) {
-                        for sibling in tab.terms.borrow().iter() {
-                            sibling.add_workflow_marker(&step_id, title, kind);
-                        }
-                    }
-                }
-            }
-        }
         self.relabel_tab_of(&term);
         for layout in self.layouts.borrow().iter() {
             for idx in 0..layout.tab_count() {
@@ -2780,6 +4123,7 @@ impl Window {
             }
         }
         self.update_workflow_bar();
+        self.write_panes_metadata();
         true
     }
 
@@ -2787,13 +4131,14 @@ impl Window {
         let cur_id = term.id();
         let cur_theme = term.theme_override();
         let cur_status = term.status_caption.borrow().clone();
+        let cur_model = term.model.borrow().clone();
         let dialog = adw::AlertDialog::builder()
             .heading(format!(
                 "Terminal {}",
                 if cur_id.is_empty() { "(no id)" } else { &cur_id }
             ))
             .body(
-                "Give it an id so tools and agents can address it directly (e.g. web, t1), set an optional caption badge, and pick a theme for this terminal only.",
+                "Configure this terminal's ID, caption badge, remembered Pi model override, and per-pane theme.",
             )
             .build();
 
@@ -2806,6 +4151,25 @@ impl Window {
             .text(&cur_status)
             .placeholder_text("e.g. T2 · working (optional)")
             .build();
+
+        let discovered_models = choab_core::config::discover_pi_models();
+        let mut model_labels = vec!["Auto (route by task & Pi models)".to_string()];
+        let mut model_values = vec![String::new()];
+        for m in &discovered_models {
+            model_labels.push(format!("{}  ({})", m.label, m.id));
+            model_values.push(m.id.clone());
+        }
+        if !cur_model.is_empty() && !model_values.contains(&cur_model) {
+            model_labels.push(cur_model.clone());
+            model_values.push(cur_model.clone());
+        }
+        let model_refs: Vec<&str> = model_labels.iter().map(String::as_str).collect();
+        let model_combo = gtk::DropDown::from_strings(&model_refs);
+        let selected_model = model_values
+            .iter()
+            .position(|v| v == &cur_model)
+            .unwrap_or(0);
+        model_combo.set_selected(selected_model as u32);
 
         let mut theme_labels = vec!["Inherit window theme".to_string()];
         theme_labels.extend(choab_core::themes::names());
@@ -2829,6 +4193,11 @@ impl Window {
         l_st.set_xalign(0.0);
         box_.append(&l_st);
         box_.append(&status_entry);
+
+        let l_m = gtk::Label::new(Some("Remembered Pi model for this pane"));
+        l_m.set_xalign(0.0);
+        box_.append(&l_m);
+        box_.append(&model_combo);
 
         let l2 = gtk::Label::new(Some("Theme"));
         l2.set_xalign(0.0);
@@ -2866,6 +4235,23 @@ impl Window {
                 w.terminals.borrow_mut().insert(new_id, term_c.clone());
             }
             term_c.set_status_caption(&status_entry.text());
+            let m_idx = model_combo.selected() as usize;
+            let chosen_model = model_values.get(m_idx).cloned().unwrap_or_default();
+            *term_c.model.borrow_mut() = chosen_model.clone();
+            let final_id = term_c.id();
+            if !final_id.is_empty() {
+                w.config.borrow_mut().remember_pane(
+                    &final_id,
+                    if chosen_model.is_empty() {
+                        None
+                    } else {
+                        Some(&chosen_model)
+                    },
+                    Some(term_c.card_height.get()),
+                    None,
+                    None,
+                );
+            }
             let idx = theme_combo.selected() as usize;
             let chosen_theme = theme_values.get(idx).cloned().unwrap_or_default();
             term_c.set_theme_override(&chosen_theme);
@@ -2876,27 +4262,91 @@ impl Window {
                 }
             }
             w.relabel_tab_of(&term_c);
+            w.write_panes_metadata();
         });
 
         dialog.present(Some(&self.root));
+    }
+
+    fn prepare_layout_tree_for_tab(
+        &self,
+        node: &Value,
+        tab_id: usize,
+        reserved: &mut std::collections::HashSet<String>,
+    ) -> Value {
+        let mut cloned = node.clone();
+        if let Some(obj) = cloned.as_object_mut() {
+            if obj.get("type").and_then(Value::as_str) == Some("split") {
+                if let Some(a) = obj.get("a").cloned() {
+                    obj.insert(
+                        "a".into(),
+                        self.prepare_layout_tree_for_tab(&a, tab_id, reserved),
+                    );
+                }
+                if let Some(b) = obj.get("b").cloned() {
+                    obj.insert(
+                        "b".into(),
+                        self.prepare_layout_tree_for_tab(&b, tab_id, reserved),
+                    );
+                }
+            } else {
+                obj.insert("tab_id".into(), json!(tab_id));
+                if let Some(raw_id) = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                {
+                    let base = if raw_id == "queen" {
+                        "main".to_string()
+                    } else {
+                        raw_id
+                    };
+                    obj.entry("alias").or_insert_with(|| json!(base));
+                    let terms = self.terminals.borrow();
+                    let unique = if !terms.contains_key(&base) && !reserved.contains(&base) {
+                        base.clone()
+                    } else {
+                        let mut n = 2usize;
+                        loop {
+                            let cand = format!("{base}-{n}");
+                            if !terms.contains_key(&cand) && !reserved.contains(&cand) {
+                                break cand;
+                            }
+                            n += 1;
+                        }
+                    };
+                    reserved.insert(unique.clone());
+                    obj.insert("id".into(), json!(unique));
+                }
+            }
+        }
+        cloned
     }
 
     // -- layout documents ------------------------------------------------
     pub fn snapshot_running_layout(&self, layout: &Rc<RunningLayout>) -> Value {
         let mut trees = Vec::new();
         let mut titles = Vec::new();
+        let mut brains = Vec::new();
         {
             let tabs = layout.tabs.borrow();
             for tab in tabs.iter() {
                 let w = tab.main_paned.width();
-                let ratio = if w > 20 && tab.main_paned.end_child().is_some() {
+                let ratio = if w > 20
+                    && tab.main_paned.start_child().is_some()
+                    && tab.main_paned.end_child().is_some()
+                {
                     (tab.main_paned.position() as f64 / w as f64).clamp(0.20, 0.80)
                 } else {
                     0.44
                 };
-                let tree = serialize_tab_terms(&tab.terms.borrow(), ratio);
+                let hb = tab.has_brain.get();
+                let tree = tab.to_layout_json(ratio);
                 trees.push(tree);
                 titles.push(tab.fixed_title.borrow().clone());
+                brains.push(hb);
             }
         }
         let (width, height) = (self.root.width() as i64, self.root.height() as i64);
@@ -2909,8 +4359,13 @@ impl Window {
         );
         if let Some(array) = document["tabs"].as_array_mut() {
             for (index, fixed) in titles.into_iter().enumerate() {
-                if let (Some(title), Some(entry)) = (fixed, array.get_mut(index)) {
-                    entry["title"] = Value::String(title);
+                if let Some(entry) = array.get_mut(index) {
+                    if let Some(title) = fixed {
+                        entry["title"] = Value::String(title);
+                    }
+                    if let Some(&hb) = brains.get(index) {
+                        entry["brain"] = Value::Bool(hb);
+                    }
                 }
             }
         }
@@ -2965,30 +4420,47 @@ impl Window {
             .unwrap_or("layout");
         let layout = self.add_layout(layout_name, path, Some(doc.clone()));
 
-        let titles: Vec<Option<String>> = doc
+        let tab_metas: Vec<(Option<String>, Option<bool>)> = doc
             .get("tabs")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
                     .map(|t| {
-                        t.get("title")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
+                        (
+                            t.get("title")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            t.get("brain").and_then(Value::as_bool),
+                        )
                     })
                     .collect()
             })
             .unwrap_or_default();
 
+        let default_brain = self.config.borrow().get_str("workspace-mode") == "brain";
         let spawner = self.spawner();
         if let Some(tabs) = state.get("tabs").and_then(Value::as_array).cloned() {
-            for (index, tree) in tabs.into_iter().enumerate() {
+            let mut reserved = std::collections::HashSet::new();
+            for (index, raw_tree) in tabs.into_iter().enumerate() {
+                let upcoming_tab_id = self.next_tab_id.get();
+                let tree =
+                    self.prepare_layout_tree_for_tab(&raw_tree, upcoming_tab_id, &mut reserved);
                 let terms = spawn_tab_terminals(&tree, &spawner);
                 for term in &terms {
                     self.register_terminal(term);
                 }
-                let title = titles.get(index).cloned().flatten();
+                let (title, explicit_brain) = tab_metas
+                    .get(index)
+                    .cloned()
+                    .unwrap_or((None, None));
+                let has_brain = infer_tab_has_brain(&tree, explicit_brain, default_brain);
                 if !terms.is_empty() {
-                    self.add_tab_into(&layout, terms, title, index == 0);
+                    self.add_tab_into(&layout, terms, title, Some(has_brain), index == 0);
+                    let tab_idx = layout.tabs.borrow().len().saturating_sub(1);
+                    if let Some(tab) = layout.tabs.borrow().get(tab_idx) {
+                        tab.init_pane_tree_from_json(&tree);
+                    }
+                    self.apply_pane_chrome_for_tab(&layout, tab_idx);
                 }
             }
         }
@@ -3105,27 +4577,259 @@ impl Window {
         }
     }
 
+    pub fn open_folder_in_file_manager(&self, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        let uri = gio::File::for_path(dir).uri();
+        let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+    }
+
+    pub fn reveal_folder_in_sidebar(self: &Rc<Self>, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if !self.sidebar_visible.get() {
+            self.show_sidebar(true, true);
+        }
+        self.files_page.load(dir);
+        self.view_stack.set_visible_child_name("files");
+    }
+
+    pub fn clear_recent_layouts(&self) {
+        self.config.borrow_mut().clear_recent_layouts();
+        self.refresh_layouts_sidebar();
+    }
+
+    pub fn delete_saved_layout_file(self: &Rc<Self>, path: &Path) {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Delete saved layout “{name}”?"))
+            .body(format!(
+                "This permanently deletes the file from disk:\n{}",
+                path.display()
+            ))
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("delete", "Delete File");
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+
+        let weak = WindowWeak::from(self);
+        let path_buf = path.to_path_buf();
+        dialog.connect_response(None, move |_, resp| {
+            if resp != "delete" {
+                return;
+            }
+            let Some(w) = weak.upgrade() else { return };
+            match choab_core::layouts::delete_file(&path_buf) {
+                Ok(()) => {
+                    w.config
+                        .borrow_mut()
+                        .remove_recent_layout_by_path(&path_buf);
+                    w.refresh_layouts_sidebar();
+                    let cur_dir = w.files_page.current_folder();
+                    if path_buf.parent().is_some_and(|p| p == cur_dir) {
+                        w.files_page.load(&cur_dir);
+                    }
+                }
+                Err(err) => {
+                    w.error_dialog(
+                        "Could not delete layout file",
+                        &format!("{}: {err}", path_buf.display()),
+                    );
+                }
+            }
+        });
+        dialog.present(Some(&self.root));
+    }
+
+    pub fn show_layout_info_dialog(
+        self: &Rc<Self>,
+        name: &str,
+        path: Option<PathBuf>,
+        document: Value,
+        running_id: Option<usize>,
+    ) {
+        let (sub, details) = summarize_layout_document(&document);
+        let body = format!("Summary: {sub}");
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Layout Info — “{name}”"))
+            .body(body)
+            .build();
+
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
+
+        if let Some(ref p) = path {
+            let path_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            path_row.set_margin_start(4);
+            path_row.set_margin_end(4);
+            let path_lbl = gtk::Label::new(Some(&p.display().to_string()));
+            path_lbl.set_xalign(0.0);
+            path_lbl.set_hexpand(true);
+            path_lbl.set_selectable(true);
+            path_lbl.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            path_lbl.add_css_class("monospace");
+            path_lbl.add_css_class("caption");
+            path_lbl.set_tooltip_text(Some(&p.display().to_string()));
+            path_row.append(&path_lbl);
+
+            let copy_btn = gtk::Button::from_icon_name("edit-copy-symbolic");
+            copy_btn.add_css_class("flat");
+            copy_btn.set_tooltip_text(Some("Copy file path"));
+            {
+                let full = p.display().to_string();
+                copy_btn.connect_clicked(move |_| {
+                    if let Some(d) = gtk::gdk::Display::default() {
+                        d.clipboard().set_text(&full);
+                    }
+                });
+            }
+            path_row.append(&copy_btn);
+
+            let open_dir_btn = gtk::Button::from_icon_name("folder-open-symbolic");
+            open_dir_btn.add_css_class("flat");
+            open_dir_btn.set_tooltip_text(Some("Open folder in system file manager"));
+            {
+                let dir = p
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(choab_core::layouts::default_dir);
+                let weak = WindowWeak::from(self);
+                open_dir_btn.connect_clicked(move |_| {
+                    if let Some(w) = weak.upgrade() {
+                        w.open_folder_in_file_manager(&dir);
+                    }
+                });
+            }
+            path_row.append(&open_dir_btn);
+            extra.append(&path_row);
+        }
+
+        let text_lbl = gtk::Label::new(Some(&details));
+        text_lbl.set_xalign(0.0);
+        text_lbl.set_yalign(0.0);
+        text_lbl.set_selectable(true);
+        text_lbl.add_css_class("monospace");
+        text_lbl.add_css_class("caption");
+        text_lbl.set_margin_top(6);
+        text_lbl.set_margin_bottom(6);
+        text_lbl.set_margin_start(8);
+        text_lbl.set_margin_end(8);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .min_content_width(420)
+            .min_content_height(180)
+            .max_content_height(320)
+            .child(&text_lbl)
+            .build();
+        extra.append(&scroller);
+        dialog.set_extra_child(Some(&extra));
+
+        dialog.add_response("cancel", "Close");
+        dialog.set_close_response("cancel");
+
+        if let Some(rid) = running_id {
+            if path.is_some() {
+                dialog.add_response("delete-file", "Delete File…");
+                dialog.set_response_appearance("delete-file", adw::ResponseAppearance::Destructive);
+            }
+            dialog.add_response("stop-layout", "Close Layout");
+            dialog.set_response_appearance("stop-layout", adw::ResponseAppearance::Destructive);
+            dialog.add_response("edit", "Edit Layout…");
+            dialog.add_response("activate", "Switch to Layout");
+            dialog.set_response_appearance("activate", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("activate"));
+
+            let weak = WindowWeak::from(self);
+            let path_c = path.clone();
+            dialog.connect_response(None, move |_, resp| {
+                let Some(w) = weak.upgrade() else { return };
+                match resp {
+                    "delete-file" => {
+                        if let Some(ref p) = path_c {
+                            w.delete_saved_layout_file(p);
+                        }
+                    }
+                    "stop-layout" => w.remove_layout_by_id(rid, true),
+                    "edit" => w.edit_layout_by_id(rid),
+                    "activate" => w.activate_layout_by_id(rid, true),
+                    _ => {}
+                }
+            });
+        } else {
+            if path.is_some() {
+                dialog.add_response("delete-file", "Delete File…");
+                dialog.set_response_appearance("delete-file", adw::ResponseAppearance::Destructive);
+            }
+            dialog.add_response("edit", "Edit in Builder");
+            dialog.add_response("window", "New Window");
+            dialog.add_response("replace", "Replace Current");
+            dialog.add_response("add", "Open (Add)");
+            dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("add"));
+
+            let weak = WindowWeak::from(self);
+            let name_s = name.to_string();
+            dialog.connect_response(None, move |_, resp| {
+                let Some(w) = weak.upgrade() else { return };
+                match resp {
+                    "delete-file" => {
+                        if let Some(ref p) = path {
+                            w.delete_saved_layout_file(p);
+                        }
+                    }
+                    "edit" => w.edit_document(Some(document.clone())),
+                    "window" => {
+                        let nw = w.open_new_window(None, true);
+                        nw.load_document_with(&document, None, Some(&name_s), path.clone());
+                    }
+                    "replace" => {
+                        let prev_id = w.active_layout().map(|l| l.id);
+                        w.load_document_with(&document, None, Some(&name_s), path.clone());
+                        if let Some(pid) = prev_id {
+                            if w.layouts.borrow().len() > 1 {
+                                w.remove_layout_by_id(pid, true);
+                            }
+                        }
+                    }
+                    "add" => {
+                        w.load_document_with(&document, None, Some(&name_s), path.clone());
+                    }
+                    _ => {}
+                }
+            });
+        }
+
+        dialog.present(Some(&self.root));
+    }
+
     fn ask_layout_mode(self: &Rc<Self>, document: Value, path: Option<PathBuf>) {
         let name = document
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("layout");
+        let (sub, details) = summarize_layout_document(&document);
         let commands = choab_core::layouts::has_commands(&document);
         let body = format!(
-            "It joins the running layouts in the sidebar; the other layouts keep running. {}",
+            "{sub}\n\n{details}\n\nOpen alongside existing running layouts, replace the current layout, or open in a new window. {}",
             if commands {
-                "Its commands are asked about when you open it."
+                "Commands will be confirmed on open."
             } else {
-                "It has no commands."
+                ""
             }
         );
         let dialog = adw::AlertDialog::builder()
-            .heading(format!("Add “{name}” to this window?"))
+            .heading(format!("Open “{name}”?"))
             .body(body)
             .build();
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("window", "New Window");
         dialog.add_response("edit", "Edit First");
+        dialog.add_response("replace", "Replace Current");
         dialog.add_response("add", "Add to Window");
         dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("add"));
@@ -3139,6 +4843,15 @@ impl Window {
                 "window" => {
                     let nw = w.open_new_window(None, true);
                     nw.load_document_with(&document, None, None, path.clone());
+                }
+                "replace" => {
+                    let prev_id = w.active_layout().map(|l| l.id);
+                    w.load_document_with(&document, None, None, path.clone());
+                    if let Some(pid) = prev_id {
+                        if w.layouts.borrow().len() > 1 {
+                            w.remove_layout_by_id(pid, true);
+                        }
+                    }
                 }
                 "add" => {
                     w.load_document_with(&document, None, None, path.clone());
@@ -3444,6 +5157,22 @@ impl Window {
             let cur = self.files_page.current_folder();
             self.files_page.load(&cur);
         }
+        if matches!(changed, "workspace-mode" | "subagent-height") {
+            let brain_on = self.config.borrow().get_str("workspace-mode") == "brain";
+            let sub_h =
+                (self.config.borrow().get_i64("subagent-height").max(140) as i32).clamp(140, 1200);
+            for layout in self.layouts.borrow().iter() {
+                for (idx, tab) in layout.tabs.borrow().iter().enumerate() {
+                    tab.subagent_card_height.set(sub_h);
+                    if changed == "workspace-mode" {
+                        tab.set_has_brain(brain_on);
+                    } else {
+                        tab.rearrange_panes();
+                    }
+                    self.apply_pane_chrome_for_tab(layout, idx);
+                }
+            }
+        }
         let cfg = self.config.borrow();
         for term in self.terminals.borrow().values() {
             term.apply_config(&cfg);
@@ -3481,6 +5210,10 @@ impl Window {
         add(
             "split-down",
             Box::new(|w| w.split(gtk::Orientation::Vertical)),
+        );
+        add(
+            "toggle-brain",
+            Box::new(|w| w.toggle_active_tab_brain()),
         );
         add("pane-next", Box::new(|w| w.focus_pane(1)));
         add("pane-prev", Box::new(|w| w.focus_pane(-1)));
@@ -3585,6 +5318,7 @@ impl Window {
             ("win.close-tab", &["<Control><Shift>w"]),
             ("win.split-right", &["<Control><Shift>d"]),
             ("win.split-down", &["<Control><Shift>e"]),
+            ("win.toggle-brain", &["<Control><Shift>b"]),
             ("win.pane-next", &["<Control><Alt>Right"]),
             ("win.pane-prev", &["<Control><Alt>Left"]),
             ("win.tab-next", &["<Control>Page_Down"]),
@@ -3651,7 +5385,7 @@ impl Window {
                 "{} — terminals and workspaces",
                 choab_core::config::APP_NAME
             ))
-            .application_icon("utilities-terminal")
+            .application_icon("choab-terminal")
             .version(choab_core::config::VERSION)
             .developer_name("built together with pi")
             .comments(
@@ -3700,7 +5434,18 @@ fn collect_terminal_commands(node: &Value) -> Vec<(String, String)> {
 
 fn build_split_menu() -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append(Some("Add Sub-Agent Pane"), Some("win.split-right"));
+    menu.append(
+        Some("Split Right (Horizontal — Ctrl+Shift+D)"),
+        Some("win.split-right"),
+    );
+    menu.append(
+        Some("Split Below (Vertical — Ctrl+Shift+E)"),
+        Some("win.split-down"),
+    );
+    menu.append(
+        Some("Toggle Brain Panel (Terminals Only Mode)"),
+        Some("win.toggle-brain"),
+    );
     menu.append(Some("Close Focused Pane"), Some("win.close-tab"));
     menu
 }

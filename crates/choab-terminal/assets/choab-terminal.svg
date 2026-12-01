@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Outer obsidian glass body gradient -->
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#171b2e"/>
+      <stop offset="52%" stop-color="#0d101c"/>
+      <stop offset="100%" stop-color="#07080f"/>
+    </linearGradient>
+
+    <!-- Subtle top sheen across the glass squircle -->
+    <linearGradient id="rim-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c4d9ff" stop-opacity="0.85"/>
+      <stop offset="45%" stop-color="#7dd3fc" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Ambient cyan-violet glow behind the Brain prompt -->
+    <radialGradient id="brain-glow" cx="34%" cy="42%" r="44%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0d101c" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle glow behind right sub-agent stack -->
+    <radialGradient id="sub-glow" cx="78%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0d101c" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Header bar gradient -->
+    <linearGradient id="header-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e243d"/>
+      <stop offset="100%" stop-color="#121629"/>
+    </linearGradient>
+
+    <!-- Active mother-tab pill gradient -->
+    <linearGradient id="tab-active-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#283154"/>
+      <stop offset="100%" stop-color="#171d34"/>
+    </linearGradient>
+
+    <!-- Prompt chevron '>' electric gradient -->
+    <linearGradient id="prompt-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#bae6fd"/>
+      <stop offset="100%" stop-color="#67e8f9"/>
+    </linearGradient>
+
+    <!-- Cursor '_' cyan-emerald gradient -->
+    <linearGradient id="cursor-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#50fa7b"/>
+    </linearGradient>
+
+    <!-- Sub-agent card glass gradient -->
+    <linearGradient id="card-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c2238"/>
+      <stop offset="100%" stop-color="#121626"/>
+    </linearGradient>
+
+    <!-- Signature 'chb' pearl-white pill gradient -->
+    <linearGradient id="pill-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#f1f5f9"/>
+      <stop offset="100%" stop-color="#dbe4f0"/>
+    </linearGradient>
+
+    <!-- Accent dot gradient inside 'chb' pill -->
+    <linearGradient id="dot-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+
+    <!-- Subtle blueprint grid for terminal canvas -->
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.09"/>
+    </pattern>
+
+    <!-- Clip path for interior workspace -->
+    <clipPath id="inner-clip">
+      <rect x="28" y="28" width="456" height="456" rx="100" ry="100"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer dark silhouette ring for crisp contrast on light wallpapers/docks -->
+  <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="#05060b"/>
+
+  <!-- Clipped Terminal Squircle Interior -->
+  <g clip-path="url(#inner-clip)">
+    <!-- Base Obsidian Canvas -->
+    <rect x="28" y="28" width="456" height="456" fill="url(#bg-grad)"/>
+    <rect x="28" y="108" width="456" height="376" fill="url(#grid)"/>
+
+    <!-- Ambient Glows -->
+    <rect x="28" y="108" width="456" height="376" fill="url(#brain-glow)"/>
+    <rect x="28" y="108" width="456" height="376" fill="url(#sub-glow)"/>
+
+    <!-- Top Tab Strip Bar -->
+    <rect x="28" y="28" width="456" height="84" fill="url(#header-grad)"/>
+
+    <!-- Secondary Inactive Tab -->
+    <path d="M 270 112 V 72 A 14 14 0 0 1 284 58 H 348 A 14 14 0 0 1 362 72 V 112 Z"
+          fill="#15192b" fill-opacity="0.92" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2"/>
+    <rect x="288" y="80" width="56" height="10" rx="5" fill="#94a3b8" fill-opacity="0.38"/>
+
+    <!-- Top-Right Multiplexer Split Glyph (nod to original icon, clear of squircle curve) -->
+    <g transform="translate(376, 62)">
+      <rect x="0" y="0" width="48" height="34" rx="7" fill="#0d101c" fill-opacity="0.72"
+            stroke="#cbd5e1" stroke-opacity="0.88" stroke-width="3.8"/>
+      <line x1="23" y1="0" x2="23" y2="34" stroke="#cbd5e1" stroke-opacity="0.88" stroke-width="3.8"/>
+      <line x1="23" y1="17" x2="48" y2="17" stroke="#cbd5e1" stroke-opacity="0.88" stroke-width="3.8"/>
+    </g>
+
+    <!-- Crisp Header Divider -->
+    <line x1="28" y1="112" x2="484" y2="112" stroke="#94a3b8" stroke-opacity="0.28" stroke-width="3"/>
+
+    <!-- Active Mother Tab (seamlessly connects into the tab-contained workspace below) -->
+    <path d="M 80 114 V 68 A 16 16 0 0 1 96 52 H 244 A 16 16 0 0 1 260 68 V 114 Z"
+          fill="url(#tab-active-grad)"/>
+    <path d="M 80 112 V 68 A 16 16 0 0 1 96 52 H 244 A 16 16 0 0 1 260 68 V 112"
+          fill="none" stroke="#67e8f9" stroke-opacity="0.42" stroke-width="2.5"/>
+    <!-- Active tab accent top glow bar -->
+    <rect x="102" y="52" width="136" height="5" rx="2.5" fill="url(#cursor-grad)"/>
+    <!-- Window/Tab status indicators inside active mother tab -->
+    <circle cx="110" cy="84" r="8.5" fill="#50fa7b"/>
+    <rect x="132" y="77" width="76" height="14" rx="7" fill="#e2e8f0" fill-opacity="0.92"/>
+    <circle cx="228" cy="84" r="6" fill="#8be9fd" fill-opacity="0.78"/>
+
+    <!-- Vertical Brain | Sub-Agents Partition -->
+    <line x1="316" y1="126" x2="316" y2="314" stroke="#7dd3fc" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+
+    <!-- LEFT: Hero Brain Prompt Chevron '>' -->
+    <!-- Soft shadow layer -->
+    <path d="M 88 164 L 166 218 L 88 272"
+          fill="none" stroke="#38bdf8" stroke-opacity="0.24"
+          stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Main crisp chevron -->
+    <path d="M 88 164 L 166 218 L 88 272"
+          fill="none" stroke="url(#prompt-grad)"
+          stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Hero Terminal Underscore Cursor '_' -->
+    <rect x="188" y="250" width="90" height="28" rx="9" fill="#38bdf8" fill-opacity="0.22" transform="translate(0, 3)"/>
+    <rect x="188" y="248" width="90" height="26" rx="8" fill="url(#cursor-grad)"/>
+
+    <!-- RIGHT: Tab-Contained Sub-Agent Cards Stack -->
+    <!-- Sub-Agent Card 1 (Done - Emerald) -->
+    <rect x="334" y="132" width="124" height="52" rx="14"
+          fill="url(#card-grad)" stroke="#50fa7b" stroke-opacity="0.42" stroke-width="2.5"/>
+    <circle cx="356" cy="151" r="6.5" fill="#50fa7b"/>
+    <rect x="372" y="145" width="68" height="11" rx="5.5" fill="#f1f5f9" fill-opacity="0.92"/>
+    <rect x="350" y="166" width="52" height="8" rx="4" fill="#94a3b8" fill-opacity="0.45"/>
+
+    <!-- Sub-Agent Card 2 (Working - Cyan) -->
+    <rect x="334" y="196" width="124" height="52" rx="14"
+          fill="url(#card-grad)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2.5"/>
+    <circle cx="356" cy="215" r="6.5" fill="#38bdf8"/>
+    <rect x="372" y="209" width="74" height="11" rx="5.5" fill="#f1f5f9" fill-opacity="0.92"/>
+    <rect x="350" y="230" width="64" height="8" rx="4" fill="#38bdf8" fill-opacity="0.42"/>
+
+    <!-- Sub-Agent Card 3 (Task - Violet) -->
+    <rect x="334" y="260" width="124" height="52" rx="14"
+          fill="url(#card-grad)" stroke="#bd93f9" stroke-opacity="0.42" stroke-width="2.5"/>
+    <circle cx="356" cy="279" r="6.5" fill="#bd93f9"/>
+    <rect x="372" y="273" width="60" height="11" rx="5.5" fill="#f1f5f9" fill-opacity="0.88"/>
+    <rect x="350" y="294" width="44" height="8" rx="4" fill="#bd93f9" fill-opacity="0.40"/>
+
+    <!-- Signature Bottom Pill Badge Shadow -->
+    <rect x="64" y="338" width="384" height="110" rx="34" fill="#000000" fill-opacity="0.45"/>
+
+    <!-- Signature High-Contrast Pearl-White 'chb' Pill Badge -->
+    <rect x="64" y="330" width="384" height="110" rx="34" fill="url(#pill-grad)"/>
+
+    <!-- Custom Geometric Vector Typography: 'c' 'h' 'b' -->
+    <g fill="none" stroke="#090b12" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Letter 'c' -->
+      <path d="M 164 365 H 128 A 20 20 0 0 0 108 385 V 393 A 20 20 0 0 0 128 413 H 164"/>
+      <!-- Letter 'h' -->
+      <path d="M 204 350 V 413"/>
+      <path d="M 204 377 H 240 A 16 16 0 0 1 256 393 V 413"/>
+      <!-- Letter 'b' -->
+      <path d="M 296 350 V 413"/>
+      <path d="M 296 373 H 332 A 18 18 0 0 1 350 391 V 395 A 18 18 0 0 1 332 413 H 296"/>
+    </g>
+
+    <!-- Glowing Cyan-Violet Accent Dot inside the 'chb' Badge -->
+    <circle cx="398" cy="386" r="14" fill="url(#dot-grad)"/>
+    <circle cx="394" cy="382" r="4" fill="#ffffff" fill-opacity="0.7"/>
+  </g>
+
+  <!-- Crisp Luminous Inner Squircle Rim (refined evolution of the white frame) -->
+  <rect x="28" y="28" width="456" height="456" rx="100" ry="100"
+        fill="none" stroke="url(#rim-grad)" stroke-width="8"/>
+</svg>

@@ -13,6 +13,8 @@ use choab_core::config::Config;
 use choab_core::layouts;
 use choab_core::themes;
 
+use crate::segmented::Segmented;
+
 const APPLY_MODES: &[(&str, &str)] = &[
     ("Ask when the layout is opened", "ask"),
     ("Run commands now", "run"),
@@ -93,23 +95,12 @@ pub fn show_layout_editor(
     let format_button = gtk::Button::with_label("Format");
     header.pack_end(&format_button);
 
-    let view_toggle = adw::ToggleGroup::new();
-    view_toggle.add(
-        adw::Toggle::builder()
-            .name("visual")
-            .icon_name("view-grid-symbolic")
-            .tooltip("Build the layout visually")
-            .build(),
-    );
-    view_toggle.add(
-        adw::Toggle::builder()
-            .name("json")
-            .icon_name("text-x-generic-symbolic")
-            .tooltip("Edit the JSON directly")
-            .build(),
-    );
-    view_toggle.set_active_name(Some("visual"));
-    header.set_title_widget(Some(&view_toggle));
+    let view_toggle = Segmented::new(&[
+        ("visual", "view-grid-symbolic", "Build the layout visually"),
+        ("json", "text-x-generic-symbolic", "Edit the JSON directly"),
+    ]);
+    view_toggle.set_active_name("visual");
+    header.set_title_widget(Some(view_toggle.widget()));
     toolbar.add_top_bar(&header);
 
     let banner = adw::Banner::builder().title("").revealed(false).build();
@@ -300,15 +291,11 @@ pub fn show_layout_editor(
     // Wire view toggle (Visual <-> JSON)
     {
         let ed = editor.clone();
-        view_toggle.connect_active_name_notify(move |group| {
+        view_toggle.connect_changed(move |name| {
             if ed.switching_view.get() {
                 return;
             }
-            let target = group
-                .active_name()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "visual".into());
-            ed.switch_view(&target);
+            ed.switch_view(name);
         });
     }
 
@@ -345,7 +332,7 @@ struct EditorState {
     banner: adw::Banner,
     buffer: gtk::TextBuffer,
     view_stack: gtk::Stack,
-    view_toggle: adw::ToggleGroup,
+    view_toggle: Segmented,
     tab_list: gtk::ListBox,
     canvas: gtk::Box,
     mode_combo: gtk::DropDown,
@@ -415,7 +402,7 @@ impl EditorState {
                 if !problems.is_empty() {
                     self.show_error(&problems.join(" · "));
                     self.switching_view.set(true);
-                    self.view_toggle.set_active_name(Some("json"));
+                    self.view_toggle.set_active_name("json");
                     self.switching_view.set(false);
                     return;
                 }
@@ -429,7 +416,7 @@ impl EditorState {
             Err(exc) => {
                 self.show_error(&format!("fix the JSON before switching views: {exc}"));
                 self.switching_view.set(true);
-                self.view_toggle.set_active_name(Some("json"));
+                self.view_toggle.set_active_name("json");
                 self.switching_view.set(false);
             }
         }
