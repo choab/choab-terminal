@@ -574,9 +574,14 @@ impl PrefsState {
             "close-on-exit",
         ));
         behaviour.add(&self.switch_row(
-            "Ask before closing a busy tab",
+            "Ask before closing a busy tab or pane",
             "Confirm when a command is still running in the foreground",
             "confirm-close",
+        ));
+        behaviour.add(&self.switch_row(
+            "Ask before quitting",
+            "Confirm when closing the window, listing any programs that are still running",
+            "confirm-exit",
         ));
 
         page

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 pub const APP_ID: &str = "io.github.aub.ChoabTerminal";
 pub const APP_NAME: &str = "Choab Terminal";
-pub const VERSION: &str = "0.4.1";
+pub const VERSION: &str = "0.4.2";
 
 pub fn config_dir() -> PathBuf {
     crate::themes::config_dir()
@@ -59,7 +59,8 @@ pub fn default_settings() -> Map<String, Value> {
         "scrollback": 20000,
         "keep-open": true,
         "close-on-exit": true,
-        "confirm-close": false,
+        "confirm-close": true,
+        "confirm-exit": true,
         "show-sidebar": true,
         "sidebar-width": 173,
         "sidebar-page": "files",

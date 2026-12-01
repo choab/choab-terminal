@@ -222,6 +222,9 @@ pub struct Window {
     next_term_id: Rc<RefCell<usize>>,
     removing_layout: Cell<bool>,
     command_dialog_open: Cell<bool>,
+    /// Set once the user accepted the quit confirmation, so the close request
+    /// is allowed through on the second pass.
+    pub quit_confirmed: Cell<bool>,
 }
 
 impl Window {
@@ -727,6 +730,7 @@ impl Window {
             next_term_id: Rc::new(RefCell::new(0)),
             removing_layout: Cell::new(false),
             command_dialog_open: Cell::new(false),
+            quit_confirmed: Cell::new(false),
         });
 
         *holder.borrow_mut() = Some(WindowWeak::from(&window));
@@ -1646,7 +1650,7 @@ impl Window {
             term.connect_exit(Rc::new(move || {
                 if let (Some(w), Some(t)) = (weak.upgrade(), weak_term.upgrade()) {
                     if w.config.borrow().get_bool("close-on-exit") {
-                        w.close_specific_terminal(&t);
+                        w.force_close_specific_terminal(&t);
                     }
                 }
             }));
@@ -2380,6 +2384,71 @@ impl Window {
         dialog.present(Some(&self.root));
     }
 
+    /// Programs still running in this window, as `(pane id, command)`.
+    pub fn running_programs(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for layout in self.layouts.borrow().iter() {
+            for tab in layout.tabs.borrow().iter() {
+                for term in tab.terms.borrow().iter() {
+                    let (busy, name, cmdline) = term.foreground_process_info();
+                    if !busy {
+                        continue;
+                    }
+                    let mut label = if cmdline.trim().is_empty() {
+                        name
+                    } else {
+                        cmdline
+                    };
+                    label = label.trim().to_string();
+                    if label.chars().count() > 72 {
+                        label = label.chars().take(70).collect::<String>() + "…";
+                    }
+                    out.push((term.id(), label));
+                }
+            }
+        }
+        out
+    }
+
+    /// True when closing the window should ask first.
+    pub fn needs_quit_confirmation(&self) -> bool {
+        self.config.borrow().get_bool("confirm-exit") || !self.running_programs().is_empty()
+    }
+
+    /// Ask before closing this window, listing whatever is still running.
+    pub fn request_quit(self: &Rc<Self>) {
+        let body = quit_dialog_body(&self.running_programs());
+        let weak = WindowWeak::from(self);
+        self.show_quit_dialog(body, move || {
+            if let Some(w) = weak.upgrade() {
+                w.quit_confirmed.set(true);
+                w.root.close();
+            }
+        });
+    }
+
+    fn show_quit_dialog<F>(&self, body: String, on_quit: F)
+    where
+        F: Fn() + 'static,
+    {
+        let dialog = adw::AlertDialog::builder()
+            .heading("Quit Choab Terminal?")
+            .body(body)
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("quit", "Quit");
+        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let on_quit: Rc<dyn Fn()> = Rc::new(on_quit);
+        dialog.connect_response(None, move |_, response| {
+            if response == "quit" {
+                on_quit();
+            }
+        });
+        dialog.present(Some(&self.root));
+    }
+
     pub fn request_close_tab_in_layout(self: &Rc<Self>, layout_id: usize, index: usize) {
         let Some(layout) = self
             .layouts
@@ -2449,6 +2518,9 @@ impl Window {
             if self.layouts.borrow().len() <= 1 {
                 self.record_layout_in_history(&layout);
                 self.write_panes_metadata();
+                // The user just closed the last tab (and was already warned about
+                // anything running in it): do not ask a second time about quitting.
+                self.quit_confirmed.set(true);
                 self.root.close();
             } else {
                 self.remove_layout_by_id(layout_id, false);
@@ -3112,7 +3184,44 @@ impl Window {
         }
     }
 
+    /// Close a pane, asking first while a foreground program is still running.
     pub fn close_specific_terminal(self: &Rc<Self>, term: &Rc<TerminalWidget>) {
+        if self.config.borrow().get_bool("confirm-close") && term.is_busy() {
+            let (_, name, cmdline) = term.foreground_process_info();
+            let label = if cmdline.trim().is_empty() {
+                name
+            } else {
+                cmdline
+            };
+            let dialog = adw::AlertDialog::builder()
+                .heading("Close this pane?")
+                .body(format!(
+                    "“{}” is still running. Closing the pane will stop it.",
+                    label.trim()
+                ))
+                .build();
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("close", "Close Pane");
+            dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let weak = WindowWeak::from(self);
+            let target = term.clone();
+            dialog.connect_response(None, move |_, response| {
+                if response == "close" {
+                    if let Some(w) = weak.upgrade() {
+                        w.force_close_specific_terminal(&target);
+                    }
+                }
+            });
+            dialog.present(Some(&self.root));
+            return;
+        }
+        self.force_close_specific_terminal(term);
+    }
+
+    /// Remove a pane without asking (shell exited, CLI `close`, confirmed dialog).
+    pub fn force_close_specific_terminal(self: &Rc<Self>, term: &Rc<TerminalWidget>) {
         let ptr = Rc::as_ptr(term);
         let mut found = None;
         for layout in self.layouts.borrow().iter() {
@@ -5549,4 +5658,98 @@ pub fn unregister_window(window: &Rc<Window>) {
 
 pub fn live_windows() -> Vec<Rc<Window>> {
     WINDOWS.with(|windows| windows.borrow().clone())
+}
+
+fn quit_dialog_body(running: &[(String, String)]) -> String {
+    let saved = "Your tabs and panes are saved and reopen next time.";
+    if running.is_empty() {
+        return saved.to_string();
+    }
+    let mut body = if running.len() == 1 {
+        "1 program is still running and will be stopped:".to_string()
+    } else {
+        format!(
+            "{} programs are still running and will be stopped:",
+            running.len()
+        )
+    };
+    for (id, cmd) in running.iter().take(8) {
+        body.push_str(&format!("\n\n• {id} — {cmd}"));
+    }
+    if running.len() > 8 {
+        body.push_str(&format!("\n\n… and {} more.", running.len() - 8));
+    }
+    body.push_str("\n\n");
+    body.push_str(saved);
+    body
+}
+
+/// Quit the application through the close-request path so every window asks
+/// first, listing programs that are still running in any of them.
+pub fn request_quit_all() {
+    let windows = live_windows();
+    if windows.is_empty() {
+        return;
+    }
+    let running: Vec<(String, String)> = windows
+        .iter()
+        .flat_map(|w| w.running_programs())
+        .collect();
+    let ask = !running.is_empty()
+        || windows
+            .iter()
+            .any(|w| w.config.borrow().get_bool("confirm-exit"));
+    if !ask {
+        for w in &windows {
+            w.quit_confirmed.set(true);
+            w.root.close();
+        }
+        return;
+    }
+    let body = quit_dialog_body(&running);
+    let anchor = windows
+        .iter()
+        .find(|w| w.root.is_active())
+        .cloned()
+        .unwrap_or_else(|| windows[0].clone());
+    anchor.show_quit_dialog(body, || {
+        for w in live_windows() {
+            w.quit_confirmed.set(true);
+            w.root.close();
+        }
+    });
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::quit_dialog_body;
+
+    #[test]
+    fn quit_body_lists_running_programs() {
+        let running = vec![
+            ("t2".to_string(), "npm run dev".to_string()),
+            ("api".to_string(), "mvn spring-boot:run".to_string()),
+        ];
+        let body = quit_dialog_body(&running);
+        assert!(body.starts_with("2 programs are still running"));
+        assert!(body.contains("• t2 — npm run dev"));
+        assert!(body.contains("• api — mvn spring-boot:run"));
+        assert!(body.contains("saved and reopen next time"));
+    }
+
+    #[test]
+    fn quit_body_without_programs_just_mentions_the_saved_session() {
+        let body = quit_dialog_body(&[]);
+        assert_eq!(body, "Your tabs and panes are saved and reopen next time.");
+    }
+
+    #[test]
+    fn quit_body_caps_long_lists() {
+        let running: Vec<(String, String)> = (0..12)
+            .map(|i| (format!("t{i}"), format!("cmd {i}")))
+            .collect();
+        let body = quit_dialog_body(&running);
+        assert!(body.contains("12 programs are still running"));
+        assert!(body.contains("… and 4 more."));
+    }
 }

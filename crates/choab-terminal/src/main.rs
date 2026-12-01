@@ -207,12 +207,13 @@ fn main() -> glib::ExitCode {
         {
             let app_weak = app.downgrade();
             quit_action.connect_activate(move |_, _| {
-                for w in window::live_windows() {
-                    w.save_session();
+                if window::live_windows().is_empty() {
+                    if let Some(a) = app_weak.upgrade() {
+                        a.quit();
+                    }
+                    return;
                 }
-                if let Some(a) = app_weak.upgrade() {
-                    a.quit();
-                }
+                window::request_quit_all();
             });
         }
         app.add_action(&quit_action);
@@ -447,7 +448,7 @@ fn serve_request(
     if let Some(ref id) = request.close_pane {
         for w in &windows {
             if let Some(term) = w.find_terminal_for_origin(id, &origin) {
-                w.close_specific_terminal(&term);
+                w.force_close_specific_terminal(&term);
                 cmd_line.print_literal(&format!("ok: closed pane {id:?}\n"));
                 return glib::ExitCode::SUCCESS;
             }
@@ -775,6 +776,11 @@ pub fn connect_close(window: &Rc<window::Window>) {
     let weak = Rc::downgrade(window);
     window.root.connect_close_request(move |_| {
         if let Some(window) = weak.upgrade() {
+            // First pass: stop the close and ask, listing running programs.
+            if !window.quit_confirmed.get() && window.needs_quit_confirmation() {
+                window.request_quit();
+                return glib::Propagation::Stop;
+            }
             window.save_session();
             window::unregister_window(&window);
             if window::live_windows().is_empty() {
