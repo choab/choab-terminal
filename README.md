@@ -82,3 +82,17 @@ choab-terminal/
 ├── scripts/rust-dev.sh         zero-devel build/run/test helper
 └── packaging/build-dist.sh     portable release packager
 ```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+## Family
+
+CHOAB is a small set of native Linux tools: **choab-terminal** (terminals and
+sub-agents) · **choab-zip** (archives) · **choab-player** (media) ·
+**choab-press** (documents & printing).
