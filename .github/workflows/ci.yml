@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core:
+    name: choab-core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # choab-core carries no GTK dependency, so it builds on a bare runner.
+      - run: cargo test -p choab-core
+
+  pi-package:
+    name: Pi package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Typecheck the extension
+        run: npx tsc --noEmit
+      - name: Validate the Pi package manifest
+        run: node scripts/check-pi-package.mjs

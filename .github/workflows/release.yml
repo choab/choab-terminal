@@ -42,14 +42,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check the tag matches crates/core VERSION
+      - name: Check the tag matches VERSION and package.json
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' crates/core/src/config.rs)
+          pkg=$(node -p "require('./package.json').version")
           tag=${GITHUB_REF_NAME#v}
-          echo "tag=$tag version=$version"
+          echo "tag=$tag VERSION=$version package.json=$pkg"
           if [ "$tag" != "$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match VERSION $version — bump crates/core/src/config.rs first"
+            exit 1
+          fi
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json $pkg — bump the Pi package version first"
             exit 1
           fi
 
@@ -196,9 +201,24 @@ jobs:
           path: dist/*.flatpak
           if-no-files-found: error
 
+  pi-package:
+    name: Pi package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Typecheck the extension
+        run: npx tsc --noEmit
+      - name: Validate the Pi package manifest
+        run: node scripts/check-pi-package.mjs
+
   release:
     name: GitHub Release
-    needs: [tarball, deb-rpm, flatpak]
+    needs: [tarball, deb-rpm, flatpak, pi-package]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:

@@ -12,7 +12,7 @@ When working inside or driving **Choab Terminal** (`choab-terminal` / `choab`), 
    - **Tab-contained Brain**: each tab has its own independent Brain (`role: brain` at index `0`) and Sub-Agents panel. Never send subagent tasks to a tab's brain pane; every spawned sub-agent inherits `CHOAB_PANE_ID`, `CHOAB_TAB_ID`, `CHOAB_CREATOR_PANE`, and `CHOAB_BRAIN_PANE`, so discovery, spawning, sending, checkpoints, and `choab_report` always stay strictly inside the creator's **mother tab**.
    - All spawned sub-agents (`api`, `web`, `tests`, `rustDev`, `rustChecker`, …) live in the vertically scrollable Sub-Agents Panel on the right of their mother tab, each with a bottom drag-resize handle, its own scrollbar, collapse/expand controls, and synchronized workflow scrollback.
 
-## Pi Extension Tools (`~/.pi/agent/extensions/choab-subagents.ts`)
+## Pi Extension Tools (`extensions/choab-subagents.ts`, shipped as the `choab-terminal-pi` package)
 
 | Tool | Purpose |
 |---|---|

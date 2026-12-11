@@ -28,7 +28,7 @@ builder, and a built-in theme editor — written in **Rust** (`gtk4-rs` +
 - **31 Built-in Themes + Live Theme Editor**
   - Built-in **Theme Editor** in Preferences with colour pickers for background, foreground, accent, cursor, all 16 ANSI colours, and chrome overrides, saved to `~/.config/choab-terminal/themes.json` and hot-reloaded live.
 - **CLI Subagent Relay & Pi Extension**
-  - Drive panes and coordinate visible CLI subagents from any shell or via the global Pi extension (`~/.pi/agent/extensions/choab-subagents.ts`):
+  - Drive panes and coordinate visible CLI subagents from any shell, or from Pi through the bundled extension (`extensions/choab-subagents.ts`, installed with `pi install git:github.com/choab/choab-terminal`):
     - `choab-terminal list`
     - `choab-terminal pane --id api --cwd ~/proj --cmd bash --title "T1 · working"`
     - `choab-terminal send api "cargo test" --step T1`
@@ -88,6 +88,42 @@ Release, after checking the tag matches `VERSION` in `crates/core/src/config.rs`
 
 ---
 
+## Pi extension & skill
+
+This repository is also a [Pi package](https://pi.dev/packages), so the agent
+integration is versioned with the terminal it drives:
+
+```sh
+pi install git:github.com/choab/choab-terminal@v0.4.4
+```
+
+That installs two resources:
+
+- `extensions/choab-subagents.ts` — the tools `choab_panes`, `choab_send`,
+  `choab_read`, `choab_pane`, `choab_mark`, `choab_agent`, `choab_inbox`,
+  `choab_report` and `choab_models`, plus the Brain sleep/wake inbox watcher.
+- `skills/choab-terminal/SKILL.md` — when to use them: spawning a sub-agent under
+  a model-appropriate route, verifying it runs, checkpointing a workflow, and
+  reporting back to the creator Brain.
+
+The extension needs a running Choab Terminal window. It finds the binary through
+`CHOAB_BIN`, then `PATH`, then the usual install prefixes (`~/.local/bin`,
+`/usr/local/bin`, `/usr/bin`); set `CHOAB_TREE` if you only have a checkout with
+`target/release/choab-terminal`.
+
+Working on the extension itself? Point Pi at the checkout instead of installing a
+second copy:
+
+```sh
+ln -sf "$PWD/extensions/choab-subagents.ts" ~/.pi/agent/extensions/choab-subagents.ts
+ln -sfn "$PWD/skills/choab-terminal" ~/.agents/skills/choab-terminal
+```
+
+Do not do both — Pi would load the extension twice and the tool names would collide.
+`npm ci && npx tsc --noEmit && node scripts/check-pi-package.mjs` is what CI runs.
+
+---
+
 ## Project Structure
 
 ```
@@ -109,13 +145,16 @@ choab-terminal/
 │       │   ├── style.rs        dynamic per-theme CSS generator
 │       │   └── paths.rs        runtime mirror paths for `choab-terminal read`
 │       └── style.css           application chrome stylesheet
+├── extensions/                 Pi extension: the choab_* agent tools (TypeScript)
+├── skills/choab-terminal/      Pi skill: when and how to drive those tools
+├── package.json                makes this repo a Pi package (`pi install git:…`)
 ├── examples/layouts/           sample layout JSON files
 ├── docs/                       CLI automation and subagent relay design docs
 ├── scripts/rust-dev.sh         zero-devel build/run/test helper
 ├── packaging/build-dist.sh     staged release tree + portable tarball
 ├── packaging/build-packages.sh .deb / .rpm / Flatpak bundle from that tree
 ├── packaging/{deb,rpm,flatpak,metainfo}/  per-format metadata & maintainer scripts
-└── .github/workflows/release.yml  CI: build everything on a v* tag
+└── .github/workflows/          ci.yml (tests, typecheck) + release.yml (tarball, .deb, .rpm, Flatpak)
 ```
 
 ---

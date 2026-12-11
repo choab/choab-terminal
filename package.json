@@ -1,0 +1,46 @@
+{
+  "name": "choab-terminal-pi",
+  "version": "0.4.4",
+  "description": "Pi extension and skill for driving Choab Terminal panes, workflows and sub-agents",
+  "license": "MIT",
+  "homepage": "https://github.com/choab/choab-terminal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/choab/choab-terminal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/choab/choab-terminal/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "terminal",
+    "subagents",
+    "gtk4",
+    "choab"
+  ],
+  "files": [
+    "extensions/",
+    "skills/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "pi": {
+    "extensions": ["./extensions"],
+    "skills": ["./skills"],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@types/node": "^24.0.0",
+    "typebox": "^1.4.0",
+    "typescript": "^5.9.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

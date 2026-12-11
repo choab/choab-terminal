@@ -12,6 +12,9 @@
 *.msi
 *.rpm
 
+# Pi package (extensions/ + skills/)
+node_modules/
+
 # Editors / OS
 .idea/
 .vscode/
