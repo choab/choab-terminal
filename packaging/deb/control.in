@@ -1,0 +1,19 @@
+Package: choab-terminal
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: choab <choab@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libgtk-4-1 (>= 4.12), libadwaita-1-0 (>= 1.5), libglib2.0-0t64 | libglib2.0-0, libjson-glib-1.0-0
+Section: x11
+Priority: optional
+Homepage: https://github.com/choab/choab-terminal
+Description: native terminal emulator with a sub-agent workspace
+ Choab Terminal is a GTK4 + libadwaita terminal emulator written in Rust.
+ It keeps tabs and splits, and adds a workspace where one pane (the Brain)
+ drives a scrollable panel of sub-agent panes with stable ids, so scripts and
+ agents can spawn panes, send commands, read scrollback and stamp workflow
+ checkpoints.
+ .
+ Also included: a folder browser sidebar, running and previous layouts, a
+ visual layout builder, 31 built-in themes with a live theme editor, four tab
+ styles and four header styles. No webview, no tmux.

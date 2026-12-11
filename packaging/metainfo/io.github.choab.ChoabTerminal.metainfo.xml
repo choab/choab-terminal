@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.choab.ChoabTerminal</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Choab Terminal</name>
+  <summary>Terminal emulator with a sub-agent workspace</summary>
+  <developer id="io.github.choab">
+    <name>CHOAB</name>
+  </developer>
+
+  <description>
+    <p>
+      A native terminal emulator written in Rust with GTK4 and libadwaita. It keeps
+      the usual tab and split tree, and adds a workspace built for driving several
+      command-line agents at once.
+    </p>
+    <p>
+      A tab can run as a plain terminal, or as a Brain plus a scrollable panel of
+      sub-agent panes. Every pane has a stable id, so a shell script or an agent can
+      spawn panes, send commands, read scrollback and stamp workflow checkpoints
+      from the command line.
+    </p>
+    <p>
+      Also included: a folder browser sidebar, running and previous layouts, a visual
+      layout builder, 31 built-in themes with a live theme editor, four tab styles and
+      four header styles.
+    </p>
+    <p>
+      No webview and no tmux; the PTY, VT emulation and rendering are all native.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.choab.ChoabTerminal.desktop</launchable>
+  <provides>
+    <binary>choab-terminal</binary>
+  </provides>
+  <url type="homepage">https://github.com/choab/choab-terminal</url>
+  <url type="bugtracker">https://github.com/choab/choab-terminal/issues</url>
+
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>console</keyword>
+    <keyword>shell</keyword>
+    <keyword>layout</keyword>
+    <keyword>workspace</keyword>
+    <keyword>agents</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.4.3" date="2026-12-11">
+      <description>
+        <p>First packaged release: MIT license, portable tarball, .deb, .rpm and Flatpak bundle.</p>
+      </description>
+    </release>
+  </releases>
+</component>

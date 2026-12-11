@@ -42,16 +42,23 @@ builder, and a built-in theme editor — written in **Rust** (`gtk4-rs` +
 
 ## Install (prebuilt, no compiler)
 
-Every release ships a portable tarball built in CI on Ubuntu 24.04:
+Every release is built in CI on Ubuntu 24.04 and ships four files:
 
-```sh
-tar -xzf choab-terminal-*.tar.gz
-cd choab-terminal-*/
-./install.sh          # ~/.local/bin/choab-terminal, plus `choab` and `grove`
-```
+| File | Install with |
+|---|---|
+| `choab-terminal_<ver>_amd64.deb` | `sudo apt install ./choab-terminal_*.deb` |
+| `choab-terminal-<ver>-1.<arch>.rpm` | `sudo dnf install ./choab-terminal-*.rpm` |
+| `io.github.choab.ChoabTerminal-<ver>-x86_64.flatpak` | `flatpak install ./io.github.choab.ChoabTerminal-*.flatpak` |
+| `choab-terminal-<ver>.tar.gz` | `tar -xzf … && cd choab-terminal-*/ && ./install.sh` |
+
+The tarball is the no-root option: `install.sh` puts the binary in
+`~/.local/bin` (plus the `choab` and `grove` aliases), and installs the desktop
+entry, icon and AppStream metadata under the same prefix (`PREFIX=… ./install.sh`
+to move it). `./uninstall.sh` reverses it.
 
 Runtime requirements are just GTK 4.12+ and libadwaita 1.5+ — already present
-on Ubuntu 24.04, Fedora 40+, Debian trixie and Arch. Releases live at
+on Ubuntu 24.04, Fedora 40+, Debian trixie and Arch. The Flatpak bundle brings
+its own `org.gnome.Platform` runtime instead. Releases live at
 [github.com/choab/choab-terminal/releases](https://github.com/choab/choab-terminal/releases).
 
 ---
@@ -67,10 +74,15 @@ sh scripts/rust-dev.sh test      # run the choab-core test suite
 To build a portable release tarball in `dist/`:
 
 ```sh
-sh packaging/build-dist.sh
+sh packaging/build-dist.sh           # dist/choab-terminal-<ver>/ + .tar.gz
+sh packaging/build-packages.sh all   # from that staged tree: .deb, .rpm, .flatpak
+sh packaging/build-packages.sh deb   # or just one format
 ```
 
-Pushing a `v*` tag (`git tag v0.4.2 && git push origin v0.4.2`) makes
+All four artefacts come from the same staged tree, so the binary in the .deb,
+the .rpm, the Flatpak bundle and the tarball are byte-identical.
+
+Pushing a `v*` tag (`git tag v0.4.3 && git push origin v0.4.3`) makes
 `.github/workflows/release.yml` build that tarball and attach it to a GitHub
 Release, after checking the tag matches `VERSION` in `crates/core/src/config.rs`.
 
@@ -100,7 +112,10 @@ choab-terminal/
 ├── examples/layouts/           sample layout JSON files
 ├── docs/                       CLI automation and subagent relay design docs
 ├── scripts/rust-dev.sh         zero-devel build/run/test helper
-└── packaging/build-dist.sh     portable release packager
+├── packaging/build-dist.sh     staged release tree + portable tarball
+├── packaging/build-packages.sh .deb / .rpm / Flatpak bundle from that tree
+├── packaging/{deb,rpm,flatpak,metainfo}/  per-format metadata & maintainer scripts
+└── .github/workflows/release.yml  CI: build everything on a v* tag
 ```
 
 ---

@@ -9,9 +9,9 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
-pub const APP_ID: &str = "io.github.aub.ChoabTerminal";
+pub const APP_ID: &str = "io.github.choab.ChoabTerminal";
 pub const APP_NAME: &str = "Choab Terminal";
-pub const VERSION: &str = "0.4.2";
+pub const VERSION: &str = "0.4.3";
 
 pub fn config_dir() -> PathBuf {
     crate::themes::config_dir()

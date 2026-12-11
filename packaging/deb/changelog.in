@@ -1,0 +1,7 @@
+choab-terminal (@VERSION@) unstable; urgency=medium
+
+  * First packaged release.
+  * Portable tarball, .deb, .rpm and Flatpak bundle built from one staged tree.
+  * MIT license; app id io.github.choab.ChoabTerminal.
+
+ -- choab <choab@users.noreply.github.com>  Fri, 11 Dec 2026 12:00:00 +0000

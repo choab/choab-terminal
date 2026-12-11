@@ -130,7 +130,7 @@ link_bins() {
     ln -sf "$here/target/$profile/choab-terminal" "$HOME/.local/bin/choab"
     ln -sf "$here/target/$profile/choab-terminal" "$HOME/.local/bin/grove"
     cp -f "$here/crates/choab-terminal/assets/choab-terminal.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/choab-terminal.svg"
-    cp -f "$here/crates/choab-terminal/assets/choab-terminal.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.aub.ChoabTerminal.svg"
+    cp -f "$here/crates/choab-terminal/assets/choab-terminal.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.choab.ChoabTerminal.svg"
 }
 
 cd "$here"

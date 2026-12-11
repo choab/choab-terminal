@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Choab Terminal
+GenericName=Terminal
+Comment=Native terminal emulator with a folder browser, pane splits, running layouts and themes
+Exec=choab-terminal %f
+Icon=io.github.choab.ChoabTerminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;layout;workspace;choab;
+StartupNotify=true
+StartupWMClass=io.github.choab.ChoabTerminal
+MimeType=inode/directory;

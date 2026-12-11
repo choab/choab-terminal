@@ -3,6 +3,11 @@ name: release
 # Building on Ubuntu 24.04 keeps the tarball portable: glibc 2.39 and
 # GTK 4.14 / libadwaita 1.5 are the floor the crates already require
 # (gtk4 v4_12, adw v1_5), so the binary runs on any distro at least that new.
+#
+# tarball  -> the portable tree + install.sh
+# deb-rpm  -> the same staged tree, packaged for Debian/Ubuntu and Fedora/SUSE
+# flatpak  -> the same binary in a single-file bundle on org.gnome.Platform
+# release  -> one job that attaches everything plus a single SHA256SUMS
 
 on:
   push:
@@ -12,9 +17,13 @@ on:
 permissions:
   contents: write
 
+env:
+  APP_ID: io.github.choab.ChoabTerminal
+  FLATPAK_RUNTIME_BRANCH: "48"
+
 jobs:
   tarball:
-    name: portable tarball
+    name: tarball
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +38,7 @@ jobs:
             pkg-config build-essential
 
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
 
       - name: Check the tag matches crates/core VERSION
         if: startsWith(github.ref, 'refs/tags/v')
@@ -41,39 +51,163 @@ jobs:
             exit 1
           fi
 
+      - name: Test choab-core
+        run: sh scripts/rust-dev.sh test
+
       - name: Build dist/ (release binary, layouts, icons, install.sh)
         run: sh packaging/build-dist.sh
 
-      - name: Smoke-test the packaged binary
+      - name: Smoke-test the packaged tarball
         run: |
           tarball=$(ls dist/*.tar.gz)
           tar -xzf "$tarball" -C /tmp
           root=$(ls -d /tmp/choab-terminal-*)
           test -x "$root/bin/choab-terminal"
           test -x "$root/install.sh"
-          "$root/bin/choab-terminal" --version || true
-          cat "$root/VERSION"
+          "$root/bin/choab-terminal" --version
           (cd dist && sha256sum -c SHA256SUMS)
+          # the binary must not carry build-machine paths
+          if strings "$root/bin/choab-terminal" | grep -q "/home/runner"; then
+            echo "::error::binary contains the CI home path"; exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: choab-terminal-tarball
-          path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
+          name: tarball
+          path: dist/*.tar.gz
           if-no-files-found: error
 
+  deb-rpm:
+    name: .deb + .rpm
+    needs: tarball
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm rpm2cpio cpio
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarball
+          path: dist
+
+      - name: Stage the tarball back into dist/
+        run: tar -xzf dist/*.tar.gz -C dist
+
+      - name: Build .deb and .rpm
+        run: sh packaging/build-packages.sh deb rpm
+
+      - name: Smoke-test both packages
+        run: |
+          set -eu
+          here=$(pwd)
+          deb=$(ls dist/choab-terminal_*.deb)
+          dpkg-deb -I "$deb"
+          dpkg-deb -x "$deb" /tmp/debroot
+          /tmp/debroot/usr/bin/choab-terminal --version
+          test -f "/tmp/debroot/usr/share/metainfo/$APP_ID.metainfo.xml"
+          test -L /tmp/debroot/usr/bin/choab
+
+          rpmfile=$(ls "$here"/dist/choab-terminal-*-[0-9]*.rpm)
+          rpm -qip "$rpmfile"
+          mkdir -p /tmp/rpmroot && cd /tmp/rpmroot
+          rpm2cpio "$rpmfile" | cpio -idm --quiet
+          ./usr/bin/choab-terminal --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-rpm
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  flatpak:
+    name: flatpak bundle
+    needs: tarball
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarball
+          path: dist
+
+      - name: Stage the tarball back into dist/
+        run: tar -xzf dist/*.tar.gz -C dist
+
+      - name: Install the GNOME runtime the bundle targets
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//$FLATPAK_RUNTIME_BRANCH
+
+      - name: Build the bundle
+        run: sh packaging/build-packages.sh flatpak
+
+      - name: Install the bundle and run it
+        run: |
+          set -eu
+          bundle=$(ls dist/*.flatpak)
+          flatpak install --user -y --noninteractive "$bundle"
+          flatpak run --user "$APP_ID" --version
+          flatpak info --user "$APP_ID" | tee /tmp/flatpak-info.txt
+          grep -q "Runtime: org.gnome.Platform" /tmp/flatpak-info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [tarball, deb-rpm, flatpak]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: One checksum file for everything
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.deb' -o -name '*.rpm' -o -name '*.flatpak' \) -exec cp -v {} out/ \;
+          cd out
+          sha256sum *.tar.gz *.deb *.rpm *.flatpak > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Attach to the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
+            out/*.tar.gz
+            out/*.deb
+            out/*.rpm
+            out/*.flatpak
+            out/SHA256SUMS
           generate_release_notes: true
           append_body: true
           body: |
-            ## Install from the tarball (no compiler, no root)
+            ## Which file do I want?
+
+            | File | Use it when |
+            |---|---|
+            | `choab-terminal_*_amd64.deb` | Debian, Ubuntu, Mint, Pop!_OS — `sudo apt install ./choab-terminal_*.deb` |
+            | `choab-terminal-*.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./choab-terminal-*.rpm` |
+            | `*.flatpak` | Any distro — `flatpak install ./io.github.choab.ChoabTerminal-*.flatpak` |
+            | `choab-terminal-*.tar.gz` | No package manager, or a prefix outside `/usr` |
+
+            ### Tarball (no compiler, no root)
 
             ```sh
             tar -xzf choab-terminal-*.tar.gz
@@ -81,13 +215,16 @@ jobs:
             ./install.sh          # -> ~/.local/bin/choab-terminal, plus `choab` and `grove`
             ```
 
-            `install.sh` honours `PREFIX` (`PREFIX=/usr/local ./install.sh` needs write access),
-            installs the desktop entry and icon, and leaves `~/.config/choab-terminal` alone.
-            `./uninstall.sh` reverses it.
+            `install.sh` honours `PREFIX` (`PREFIX=/usr/local ./install.sh` needs write
+            access), installs the desktop entry, icon and AppStream metadata, and leaves
+            `~/.config/choab-terminal` alone. `./uninstall.sh` reverses it.
 
-            **Runtime requirements:** GTK 4.12+ and libadwaita 1.5+ — present on any current
-            GNOME/GTK desktop (Ubuntu 24.04, Fedora 40+, Debian trixie, Arch). Nothing is
-            statically bundled, so the app follows your desktop's theme and fonts.
+            ### Runtime requirements
+
+            GTK 4.12+ and libadwaita 1.5+ — present on any current GNOME/GTK desktop
+            (Ubuntu 24.04, Fedora 40+, Debian trixie, Arch). Nothing is statically
+            bundled, so the app follows your desktop's theme and fonts. The Flatpak
+            bundle brings its own `org.gnome.Platform` runtime instead.
 
             ```sh
             sha256sum -c SHA256SUMS
