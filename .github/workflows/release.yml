@@ -84,10 +84,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install packaging tools
+      - name: Install packaging tools and runtime libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev rpm rpm2cpio cpio
+          # rpm/rpm2cpio/cpio package the tree; the GTK libraries are what the
+          # smoke test needs in order to actually start the packaged binary.
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm rpm2cpio cpio \
+            libgtk-4-1 libadwaita-1-0 libjson-glib-1.0-0
 
       - uses: actions/download-artifact@v4
         with:
@@ -98,7 +101,13 @@ jobs:
         run: tar -xzf dist/*.tar.gz -C dist
 
       - name: Build .deb and .rpm
-        run: sh packaging/build-packages.sh deb rpm
+        run: |
+          set +e
+          sh -x packaging/build-packages.sh deb rpm > /tmp/pkgbuild.log 2>&1
+          rc=$?
+          tail -40 /tmp/pkgbuild.log
+          [ $rc -eq 0 ] || echo "::error::$(tail -c 3000 /tmp/pkgbuild.log | tr '\n' '|')"
+          exit $rc
 
       - name: Smoke-test both packages
         run: |
@@ -116,6 +125,7 @@ jobs:
           mkdir -p /tmp/rpmroot && cd /tmp/rpmroot
           rpm2cpio "$rpmfile" | cpio -idm --quiet
           ./usr/bin/choab-terminal --version
+        continue-on-error: false
 
       - uses: actions/upload-artifact@v4
         with:
@@ -151,16 +161,28 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.gnome.Platform//$FLATPAK_RUNTIME_BRANCH
 
       - name: Build the bundle
-        run: sh packaging/build-packages.sh flatpak
+        run: |
+          set +e
+          sh -x packaging/build-packages.sh flatpak > /tmp/flatpak-build.log 2>&1
+          rc=$?
+          cat /tmp/flatpak-build.log
+          [ $rc -eq 0 ] || echo "::error::$(tail -c 3000 /tmp/flatpak-build.log | tr '\n' '|')"
+          exit $rc
 
       - name: Install the bundle and run it
         run: |
-          set -eu
-          bundle=$(ls dist/*.flatpak)
-          flatpak install --user -y --noninteractive "$bundle"
-          flatpak run --user "$APP_ID" --version
-          flatpak info --user "$APP_ID" | tee /tmp/flatpak-info.txt
-          grep -q "Runtime: org.gnome.Platform" /tmp/flatpak-info.txt
+          set +e
+          {
+            bundle=$(ls dist/*.flatpak)
+            flatpak install --user -y --noninteractive "$bundle" &&
+            flatpak run --user "$APP_ID" --version &&
+            flatpak info --user "$APP_ID" > /tmp/flatpak-info.txt &&
+            grep -q "Runtime: org.gnome.Platform" /tmp/flatpak-info.txt
+          } > /tmp/flatpak-run.log 2>&1
+          rc=$?
+          cat /tmp/flatpak-run.log
+          [ $rc -eq 0 ] || echo "::error::$(tail -c 3000 /tmp/flatpak-run.log | tr '\n' '|')"
+          exit $rc
 
       - uses: actions/upload-artifact@v4
         with:
