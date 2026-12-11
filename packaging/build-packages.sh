@@ -115,7 +115,7 @@ build_rpm() {
 build_flatpak() {
     command -v flatpak >/dev/null 2>&1 || { echo "flatpak missing — skipping Flatpak" >&2; return 0; }
 
-    runtime_branch=${CHOAB_FLATPAK_RUNTIME_BRANCH:-48}
+    runtime_branch=${CHOAB_FLATPAK_RUNTIME_BRANCH:-51}
     app="$WORK/flatpak/app"
     repo="$WORK/flatpak/repo"
     install_tree "$app/files"

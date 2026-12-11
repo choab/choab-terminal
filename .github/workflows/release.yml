@@ -19,7 +19,9 @@ permissions:
 
 env:
   APP_ID: io.github.choab.ChoabTerminal
-  FLATPAK_RUNTIME_BRANCH: "48"
+  # GNOME publishes a runtime every six months and supports the last two, so 51
+  # stays valid until GNOME 53 lands.
+  CHOAB_FLATPAK_RUNTIME_BRANCH: "51"
 
 jobs:
   tarball:
@@ -160,7 +162,7 @@ jobs:
       - name: Install the GNOME runtime the bundle targets
         run: |
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.gnome.Platform//$FLATPAK_RUNTIME_BRANCH
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//$CHOAB_FLATPAK_RUNTIME_BRANCH
 
       - name: Build the bundle
         run: |
@@ -178,8 +180,10 @@ jobs:
             bundle=$(ls dist/*.flatpak)
             flatpak install --user -y --noninteractive "$bundle" &&
             flatpak run --user "$APP_ID" --version &&
-            flatpak info --user "$APP_ID" > /tmp/flatpak-info.txt &&
-            grep -q "Runtime: org.gnome.Platform" /tmp/flatpak-info.txt
+            # `flatpak info --user` aborts on a bundle-installed app (upstream
+            # assertion in flatpak-main.c), so assert through list instead.
+            flatpak list --user --app --columns=application,runtime,origin | tee /tmp/flatpak-list.txt &&
+            grep -qE "^$APP_ID[[:space:]]+org.gnome.Platform/x86_64/$CHOAB_FLATPAK_RUNTIME_BRANCH" /tmp/flatpak-list.txt
           } > /tmp/flatpak-run.log 2>&1
           rc=$?
           cat /tmp/flatpak-run.log
