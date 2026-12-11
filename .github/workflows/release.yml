@@ -1,0 +1,94 @@
+name: release
+
+# Building on Ubuntu 24.04 keeps the tarball portable: glibc 2.39 and
+# GTK 4.14 / libadwaita 1.5 are the floor the crates already require
+# (gtk4 v4_12, adw v1_5), so the binary runs on any distro at least that new.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tarball:
+    name: portable tarball
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4 / libadwaita runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-1 libadwaita-1-0 libjson-glib-1.0-0 \
+            libgraphene-1.0-0 libharfbuzz-gobject0 libpangoft2-1.0-0 \
+            libgdk-pixbuf-2.0-0 libfontconfig1 libfreetype6 libffi8 \
+            pkg-config build-essential
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the tag matches crates/core VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' crates/core/src/config.rs)
+          tag=${GITHUB_REF_NAME#v}
+          echo "tag=$tag version=$version"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match VERSION $version — bump crates/core/src/config.rs first"
+            exit 1
+          fi
+
+      - name: Build dist/ (release binary, layouts, icons, install.sh)
+        run: sh packaging/build-dist.sh
+
+      - name: Smoke-test the packaged binary
+        run: |
+          tarball=$(ls dist/*.tar.gz)
+          tar -xzf "$tarball" -C /tmp
+          root=$(ls -d /tmp/choab-terminal-*)
+          test -x "$root/bin/choab-terminal"
+          test -x "$root/install.sh"
+          "$root/bin/choab-terminal" --version || true
+          cat "$root/VERSION"
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: choab-terminal-tarball
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Attach to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
+          append_body: true
+          body: |
+            ## Install from the tarball (no compiler, no root)
+
+            ```sh
+            tar -xzf choab-terminal-*.tar.gz
+            cd choab-terminal-*/
+            ./install.sh          # -> ~/.local/bin/choab-terminal, plus `choab` and `grove`
+            ```
+
+            `install.sh` honours `PREFIX` (`PREFIX=/usr/local ./install.sh` needs write access),
+            installs the desktop entry and icon, and leaves `~/.config/choab-terminal` alone.
+            `./uninstall.sh` reverses it.
+
+            **Runtime requirements:** GTK 4.12+ and libadwaita 1.5+ — present on any current
+            GNOME/GTK desktop (Ubuntu 24.04, Fedora 40+, Debian trixie, Arch). Nothing is
+            statically bundled, so the app follows your desktop's theme and fonts.
+
+            ```sh
+            sha256sum -c SHA256SUMS
+            ```

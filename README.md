@@ -40,6 +40,22 @@ builder, and a built-in theme editor — written in **Rust** (`gtk4-rs` +
 
 ---
 
+## Install (prebuilt, no compiler)
+
+Every release ships a portable tarball built in CI on Ubuntu 24.04:
+
+```sh
+tar -xzf choab-terminal-*.tar.gz
+cd choab-terminal-*/
+./install.sh          # ~/.local/bin/choab-terminal, plus `choab` and `grove`
+```
+
+Runtime requirements are just GTK 4.12+ and libadwaita 1.5+ — already present
+on Ubuntu 24.04, Fedora 40+, Debian trixie and Arch. Releases live at
+[github.com/choab/choab-terminal/releases](https://github.com/choab/choab-terminal/releases).
+
+---
+
 ## Build & Run
 
 ```sh
@@ -53,6 +69,10 @@ To build a portable release tarball in `dist/`:
 ```sh
 sh packaging/build-dist.sh
 ```
+
+Pushing a `v*` tag (`git tag v0.4.2 && git push origin v0.4.2`) makes
+`.github/workflows/release.yml` build that tarball and attach it to a GitHub
+Release, after checking the tag matches `VERSION` in `crates/core/src/config.rs`.
 
 ---
 
