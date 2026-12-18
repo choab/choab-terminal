@@ -27,13 +27,13 @@
     opacity: 0.78;
 }
 
-/* hairline focus ring: one pixel, not a frame */
+/* single unsplit panes stay clean; split/framed panes get a crisp focus ring */
 .grove-pane:focus-within {
-    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
+    box-shadow: none;
 }
 
 .grove-pane.framed:focus-within {
-    box-shadow: inset 0 0 0 1.5px alpha(@accent_bg_color, 0.85);
+    box-shadow: inset 0 0 0 1.5px alpha(@accent_bg_color, 0.78);
 }
 
 .grove-pane-header {
@@ -145,6 +145,45 @@ window.grove-window.maximized {
 }
 
 /* ----------------------------------------------------------------
+   Chrome: one icon-button language everywhere in the header
+   ---------------------------------------------------------------- */
+
+headerbar {
+    min-height: 40px;
+    padding: 0 8px;
+    box-shadow: inset 0 -1px alpha(@borders, 0.45);
+}
+
+headerbar .grove-icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 8px;
+    color: alpha(currentColor, 0.72);
+    transition: background 110ms ease-in-out, color 110ms ease-in-out;
+}
+
+headerbar .grove-icon-btn:hover {
+    background-color: alpha(currentColor, 0.10);
+    color: currentColor;
+}
+
+headerbar .grove-icon-btn:checked,
+headerbar .grove-icon-btn:active {
+    background-color: alpha(@accent_bg_color, 0.20);
+    color: @accent_color;
+}
+
+/* every chrome glyph is drawn on the same 16px grid */
+.grove-icon-btn image,
+.grove-tab image,
+.grove-row-action image,
+.grove-statusbar image,
+.grove-file image {
+    -gtk-icon-size: 16px;
+}
+
+/* ----------------------------------------------------------------
    Sidebar: crumbs, file list, workspaces, running layouts
    ---------------------------------------------------------------- */
 
@@ -180,21 +219,30 @@ nav.grove-pathbar {
 }
 
 .grove-filter-entry {
-    min-height: 28px;
-    margin: 2px 6px 4px;
+    min-height: 30px;
+    margin: 4px 8px 6px;
     padding: 0 8px;
     border-radius: 8px;
+    background-color: alpha(currentColor, 0.06);
+    box-shadow: inset 0 0 0 1px alpha(@borders, 0.35);
     font-size: 0.88em;
+    transition: box-shadow 110ms ease-in-out;
+}
+
+.grove-filter-entry:focus-within {
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
 }
 
 .grove-open-here-btn {
-    margin: 2px 6px 4px;
+    margin: 2px 8px 6px;
     padding: 5px 10px;
-    min-height: 28px;
+    min-height: 30px;
     border-radius: 8px;
     font-size: 0.86em;
     font-weight: 600;
+    color: @accent_color;
     background-color: alpha(@accent_bg_color, 0.14);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.30);
     transition: background 120ms ease-in-out;
 }
 
@@ -245,14 +293,25 @@ nav.grove-pathbar {
     min-height: 24px;
     padding: 0;
     border-radius: 6px;
-    opacity: 0.55;
-    transition: opacity 100ms ease-in-out;
+    opacity: 0;
+    transition: opacity 90ms ease-in-out, background 90ms ease-in-out;
 }
 
 .grove-files row:hover .grove-row-action,
 .grove-layouts row:hover .grove-row-action,
-.grove-workspaces row:hover .grove-row-action {
+.grove-workspaces row:hover .grove-row-action,
+.grove-files row:selected .grove-row-action,
+.grove-layouts row:selected .grove-row-action,
+.grove-workspaces row:selected .grove-row-action,
+.grove-files row:focus-within .grove-row-action,
+.grove-layouts row:focus-within .grove-row-action,
+.grove-workspaces row:focus-within .grove-row-action {
+    opacity: 0.75;
+}
+
+.grove-row-action:hover {
     opacity: 1;
+    background-color: alpha(currentColor, 0.10);
 }
 
 .grove-layouts row,
@@ -286,18 +345,26 @@ nav.grove-pathbar {
    ---------------------------------------------------------------- */
 
 .grove-statusbar {
-    min-height: 24px;
-    padding: 2px 10px;
+    min-height: 26px;
+    padding: 3px 8px;
     border-top: 1px solid alpha(@borders, 0.45);
-    font-size: 0.80em;
+    font-size: 0.78em;
+}
+
+.grove-statusbar .grove-status-pill {
+    color: alpha(currentColor, 0.75);
+}
+
+.grove-statusbar .grove-status-pill:hover {
+    color: currentColor;
 }
 
 .grove-status-pill {
     min-height: 20px;
     padding: 1px 8px;
-    border-radius: 999px;
+    border-radius: 6px;
     font-size: 0.95em;
-    transition: background 100ms ease-in-out;
+    transition: background 100ms ease-in-out, color 100ms ease-in-out;
 }
 
 .grove-status-pill:hover {
@@ -431,7 +498,13 @@ windowtitle label.subtitle {
 .grove-tabstrip {
     min-height: 0;
     margin: 0;
-    padding: 4px 4px 0;
+    padding: 5px 6px;
+}
+
+/* the sidebar sits on its own layer, separated by a hairline not a slab */
+.grove-sidebar {
+    background-color: alpha(currentColor, 0.025);
+    box-shadow: inset -1px 0 alpha(@borders, 0.40);
 }
 
 .grove-tabscroll {
@@ -446,11 +519,11 @@ windowtitle label.subtitle {
 }
 
 .grove-tab {
-    min-height: 30px;
+    min-height: 28px;
     min-width: 84px;
-    padding: 0 6px 0 11px;
-    margin: 0 1px;
-    border-radius: 9px 9px 0 0;
+    padding: 0 6px 0 10px;
+    margin: 0 2px;
+    border-radius: 8px;
     color: alpha(currentColor, 0.70);
     transition: background 130ms ease-in-out,
                 color 130ms ease-in-out,
@@ -499,17 +572,15 @@ windowtitle label.subtitle {
     background-color: alpha(@accent_bg_color, 0.22);
 }
 
-/* 1. chrome (default): attached top-rounded tab matching terminal bg */
+/* 1. chrome (default): a soft pill that reads as the current workspace */
 .grove-tabstrip.tabs-chrome .grove-tab.active {
-    background-color: @view_bg_color;
-    color: @view_fg_color;
-    box-shadow: inset 1px 1px alpha(@borders, 0.45),
-                inset -1px 1px alpha(@borders, 0.45),
-                inset 0 2px @accent_bg_color;
+    background-color: alpha(currentColor, 0.10);
+    color: currentColor;
+    box-shadow: inset 0 0 0 1px alpha(@borders, 0.55);
 }
 
 .grove-tabstrip.tabs-chrome .grove-tab.active:hover {
-    background-color: @view_bg_color;
+    background-color: alpha(currentColor, 0.13);
 }
 
 /* 2. underline: flat tabs with glowing 2px bottom accent bar */

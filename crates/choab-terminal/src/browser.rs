@@ -69,7 +69,7 @@ impl FileBrowser {
         show_hidden_check.set_active(show_hidden_initial);
 
         let menu_button = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
+            .icon_name("choab-menu-symbolic")
             .tooltip_text("Folder options")
             .build();
         menu_button.add_css_class("flat");
@@ -81,7 +81,7 @@ impl FileBrowser {
         open_here_btn.add_css_class("flat");
         open_here_btn.add_css_class("grove-open-here-btn");
         let open_here_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        open_here_box.append(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+        open_here_box.append(&gtk::Image::from_icon_name("choab-terminal-symbolic"));
         let open_here_label = gtk::Label::new(Some("Terminal in current folder"));
         open_here_label.set_xalign(0.0);
         open_here_label.set_ellipsize(pango::EllipsizeMode::Middle);
@@ -93,7 +93,7 @@ impl FileBrowser {
         // Quick filter entry
         let filter_entry = gtk::Entry::builder()
             .placeholder_text("Filter folders…")
-            .secondary_icon_name("edit-find-symbolic")
+            .secondary_icon_name("choab-search-symbolic")
             .build();
         filter_entry.add_css_class("grove-filter-entry");
         root.append(&filter_entry);
@@ -400,7 +400,7 @@ impl FileBrowser {
             let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             box_.add_css_class("grove-file");
 
-            let icon = gtk::Image::from_icon_name("folder-symbolic");
+            let icon = gtk::Image::from_icon_name("choab-folder-symbolic");
             box_.append(&icon);
 
             let label = gtk::Label::new(Some(name));
@@ -409,7 +409,7 @@ impl FileBrowser {
             label.set_hexpand(true);
             box_.append(&label);
 
-            let term_btn = gtk::Button::from_icon_name("utilities-terminal-symbolic");
+            let term_btn = gtk::Button::from_icon_name("choab-terminal-symbolic");
             term_btn.add_css_class("flat");
             term_btn.add_css_class("grove-row-action");
             term_btn.set_valign(gtk::Align::Center);
@@ -806,7 +806,7 @@ impl RunningLayoutList {
         files_heading.set_hexpand(true);
         files_hdr.append(&files_heading);
 
-        let browse_layouts_btn = gtk::Button::from_icon_name("folder-symbolic");
+        let browse_layouts_btn = gtk::Button::from_icon_name("choab-folder-symbolic");
         browse_layouts_btn.add_css_class("flat");
         browse_layouts_btn.set_valign(gtk::Align::Center);
         browse_layouts_btn.set_tooltip_text(Some(&format!(
@@ -1444,7 +1444,7 @@ impl RunningLayoutList {
         dot.set_visible(item.attention);
         box_.append(&dot);
 
-        let icon = gtk::Image::from_icon_name("utilities-terminal-symbolic");
+        let icon = gtk::Image::from_icon_name("choab-terminal-symbolic");
         icon.set_valign(gtk::Align::Center);
         box_.append(&icon);
 

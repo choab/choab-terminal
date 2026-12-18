@@ -20,11 +20,26 @@ pub fn theme_css(theme: &Theme, header_style: &str) -> String {
     let header_border = if header_style == "flat" {
         "none".to_string()
     } else {
-        format!("inset 0 -1px alpha({border}, 0.45)")
+        format!("inset 0 -1px {border}")
     };
 
     format!(
         r#"
+@define-color accent_bg_color {accent};
+@define-color accent_color {accent};
+@define-color window_bg_color {bg};
+@define-color window_fg_color {fg};
+@define-color view_bg_color {term_bg};
+@define-color view_fg_color {fg};
+@define-color headerbar_bg_color {header};
+@define-color headerbar_fg_color {fg};
+@define-color sidebar_bg_color {sidebar};
+@define-color sidebar_fg_color {fg};
+@define-color card_bg_color {header};
+@define-color popover_bg_color {header};
+@define-color dialog_bg_color {header};
+@define-color borders {border};
+
 window.grove-window {{
     background-color: {bg};
     color: {fg};
@@ -38,13 +53,62 @@ headerbar > windowhandle > box {{
     box-shadow: {header_border};
 }}
 
+.grove-sidebar headerbar,
+.grove-sidebar headerbar > windowhandle,
+.grove-sidebar headerbar > windowhandle > box {{
+    background-color: {sidebar};
+    box-shadow: inset 0 -1px alpha({border}, 0.65);
+}}
+
+headerbar .grove-icon-btn {{
+    color: {muted};
+}}
+
+headerbar .grove-icon-btn:hover {{
+    background-color: alpha({fg}, 0.08);
+    color: {fg};
+}}
+
+headerbar .grove-icon-btn:checked,
+headerbar .grove-icon-btn:active {{
+    background-color: alpha({accent}, 0.18);
+    color: {accent};
+}}
+
+.grove-segmented {{
+    background-color: alpha({fg}, 0.05);
+    border-radius: 8px;
+    padding: 2px;
+    box-shadow: inset 0 0 0 1px alpha({border}, 0.65);
+}}
+
+.grove-segmented > button {{
+    min-width: 26px;
+    min-height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    color: {muted};
+    background-color: transparent;
+}}
+
+.grove-segmented > button:hover {{
+    color: {fg};
+    background-color: alpha({fg}, 0.07);
+}}
+
+.grove-segmented > button:checked {{
+    background-color: alpha({accent}, 0.22);
+    color: {accent};
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.35);
+}}
+
 .grove-tabstrip, .grove-tabscroll {{
     background-color: {header};
 }}
 
 .grove-tab {{ color: {muted}; }}
 .grove-tab:hover {{
-    background-color: alpha({fg}, 0.08);
+    background-color: alpha({fg}, 0.07);
     color: {fg};
 }}
 
@@ -60,26 +124,24 @@ headerbar > windowhandle > box {{
 .grove-tabstrip.tabs-chrome .grove-tab.active {{
     background-color: {term_bg};
     color: {fg};
-    box-shadow: inset 1px 1px {border},
-                inset -1px 1px {border},
-                inset 0 2px {accent};
+    box-shadow: inset 0 0 0 1px {border};
 }}
 .grove-tabstrip.tabs-chrome .grove-tab.active:hover {{ background-color: {term_bg}; }}
 
 .grove-tabstrip.tabs-underline .grove-tab {{ border-radius: 8px 8px 0 0; }}
 .grove-tabstrip.tabs-underline .grove-tab.active {{
-    background-color: alpha({fg}, 0.08);
+    background-color: alpha({fg}, 0.07);
     color: {fg};
-    box-shadow: inset 0 -2.5px {accent};
+    box-shadow: inset 0 -2px {accent};
 }}
 
 .grove-tabstrip.tabs-pill .grove-tab {{ border-radius: 999px; }}
 .grove-tabstrip.tabs-pill .grove-tab.active {{
-    background-color: alpha({accent}, 0.22);
+    background-color: alpha({accent}, 0.20);
     color: {fg};
-    box-shadow: inset 0 0 0 1px alpha({accent}, 0.60);
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.55);
 }}
-.grove-tabstrip.tabs-pill .grove-tab.active:hover {{ background-color: alpha({accent}, 0.28); }}
+.grove-tabstrip.tabs-pill .grove-tab.active:hover {{ background-color: alpha({accent}, 0.26); }}
 
 .grove-tabstrip.tabs-segmented .grove-tabs {{
     background-color: alpha({fg}, 0.06);
@@ -96,23 +158,49 @@ headerbar > windowhandle > box {{
     color: {muted};
 }}
 
-.grove-crumb-current {{
-    background-color: alpha({accent}, 0.20);
+.grove-crumb:hover {{
+    background-color: alpha({accent}, 0.14);
     color: {fg};
 }}
 
-.grove-open-here-btn {{
-    background-color: alpha({accent}, 0.16);
+.grove-crumb-current {{
+    background-color: alpha({accent}, 0.18);
     color: {fg};
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.32);
+}}
+
+.grove-filter-entry {{
+    background-color: {header};
+    color: {fg};
+    box-shadow: inset 0 0 0 1px alpha({border}, 0.75);
+}}
+
+.grove-filter-entry:focus-within {{
+    box-shadow: inset 0 0 0 1px {accent};
+}}
+
+.grove-open-here-btn {{
+    background-color: alpha({accent}, 0.14);
+    color: {fg};
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.34);
 }}
 .grove-open-here-btn:hover {{
-    background-color: alpha({accent}, 0.25);
+    background-color: alpha({accent}, 0.22);
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.55);
 }}
 
 .grove-files, .grove-files listview, .grove-file,
 .grove-workspaces, .grove-workspaces listview {{
     background-color: transparent;
     color: {fg};
+}}
+
+.grove-files row:hover {{
+    background-color: alpha({fg}, 0.05);
+}}
+
+.grove-files row:selected {{
+    background-color: alpha({accent}, 0.16);
 }}
 
 .grove-layouts row:selected {{
@@ -124,23 +212,33 @@ scrolledwindow, listview {{ background-color: transparent; }}
 
 .grove-sidebar {{
     background-color: {sidebar};
+    box-shadow: inset -1px 0 {border};
 }}
 
 .grove-statusbar {{
     background-color: {header};
     color: {muted};
-    border-top: 1px solid alpha({border}, 0.55);
+    border-top: 1px solid {border};
+}}
+
+.grove-statusbar .grove-status-pill {{
+    color: {muted};
+}}
+
+.grove-statusbar .grove-status-pill:hover {{
+    background-color: alpha({fg}, 0.08);
+    color: {fg};
 }}
 
 .grove-workflow-bar {{
-    background-color: alpha({header}, 0.85);
+    background-color: {header};
     color: {fg};
-    border-bottom: 1px solid alpha({border}, 0.55);
+    border-bottom: 1px solid {border};
 }}
 
 .grove-wf-agent.focused {{
-    background-color: alpha({accent}, 0.22);
-    box-shadow: inset 0 0 0 1px {accent};
+    background-color: alpha({accent}, 0.20);
+    box-shadow: inset 0 0 0 1px alpha({accent}, 0.70);
 }}
 
 .grove-wf-step.active-step {{
@@ -149,22 +247,22 @@ scrolledwindow, listview {{ background-color: transparent; }}
 
 .grove-subagents-panel {{
     background-color: {sidebar};
-    border-left: 1px solid alpha({border}, 0.55);
+    border-left: 1px solid {border};
 }}
 
 .grove-subagents-header {{
     background-color: {header};
     color: {fg};
-    border-bottom: 1px solid alpha({border}, 0.50);
+    border-bottom: 1px solid {border};
 }}
 
 .grove-subagents-list .grove-pane {{
     background-color: {term_bg};
-    box-shadow: inset 0 0 0 1px alpha({border}, 0.60);
+    box-shadow: inset 0 0 0 1px {border};
 }}
 
 .grove-subagents-list .grove-pane:focus-within {{
-    box-shadow: inset 0 0 0 1.5px {accent};
+    box-shadow: inset 0 0 0 1.5px alpha({accent}, 0.80);
 }}
 
 .grove-status-dot {{
@@ -176,26 +274,26 @@ scrolledwindow, listview {{ background-color: transparent; }}
 .grove-pane {{ background-color: {term_bg}; }}
 
 .grove-pane.framed {{
-    box-shadow: inset 0 0 0 1px alpha({border}, 0.55);
+    box-shadow: inset 0 0 0 1px {border};
 }}
 
 .grove-pane:focus-within {{
-    box-shadow: inset 0 0 0 1px {accent};
+    box-shadow: none;
 }}
 
 .grove-pane.framed:focus-within {{
-    box-shadow: inset 0 0 0 1.5px {accent};
+    box-shadow: inset 0 0 0 1.5px alpha({accent}, 0.78);
 }}
 
 .grove-pane-header {{
-    background-color: alpha({fg}, 0.035);
-    border-bottom: 1px solid alpha({border}, 0.45);
+    background-color: {header};
+    border-bottom: 1px solid {border};
     color: {muted};
 }}
 
 .grove-pane:focus-within .grove-pane-header {{
     color: {fg};
-    background-color: alpha({accent}, 0.08);
+    background-color: alpha({accent}, 0.10);
 }}
 
 .grove-pane:focus-within .grove-pane-dot {{
@@ -208,9 +306,9 @@ scrolledwindow, listview {{ background-color: transparent; }}
 }}
 
 popover > contents {{
-    background-color: {sidebar};
+    background-color: {header};
     color: {fg};
-    border: 1px solid alpha({border}, 0.65);
+    border: 1px solid {border};
 }}
 
 popover > contents, popover.menu > contents, popover.menu > contents > stack > box {{
@@ -227,7 +325,7 @@ headerbar button.grove-sidebar-toggle:hover {{
 }}
 
 headerbar button.grove-sidebar-toggle:checked {{
-    background-color: alpha({accent}, 0.24);
+    background-color: alpha({accent}, 0.20);
 }}
 "#
     )

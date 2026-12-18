@@ -141,18 +141,30 @@ pub fn mix(a: &str, b: &str, t: f64) -> String {
     )
 }
 
-fn mk(id: &str, name: &str, kind: &str, bg: &str, fg: &str, palette: [&str; 16], accent: &str) -> Theme {
-    let dark = kind == "dark";
+#[allow(clippy::too_many_arguments)]
+fn mk(
+    id: &str,
+    name: &str,
+    kind: &str,
+    bg: &str,
+    fg: &str,
+    header: &str,
+    sidebar: &str,
+    border: &str,
+    muted: &str,
+    accent: &str,
+    palette: [&str; 16],
+) -> Theme {
     Theme {
         id: id.into(),
         name: name.into(),
         kind: kind.into(),
         bg: bg.into(),
         fg: fg.into(),
-        header: mix(bg, fg, if dark { 0.06 } else { 0.05 }),
-        sidebar: mix(bg, fg, if dark { 0.035 } else { 0.025 }),
-        border: mix(bg, fg, if dark { 0.24 } else { 0.20 }),
-        muted: mix(fg, bg, if dark { 0.38 } else { 0.35 }),
+        header: header.into(),
+        sidebar: sidebar.into(),
+        border: border.into(),
+        muted: muted.into(),
         accent: if accent.is_empty() { palette[4].to_string() } else { accent.to_string() },
         term_bg: bg.into(),
         term_fg: fg.into(),
@@ -187,13 +199,19 @@ pub fn system_theme() -> Theme {
     }
 }
 
-fn builtin_themes() -> BTreeMap<String, Theme> {
+fn builtin_themes() -> (BTreeMap<String, Theme>, Vec<String>) {
     let mut map = BTreeMap::new();
+    let mut order = Vec::with_capacity(catalog::CATALOG.len() + 1);
     map.insert("system".to_string(), system_theme());
-    for (id, name, kind, bg, fg, palette, accent) in catalog::CATALOG {
-        map.insert((*id).to_string(), mk(id, name, kind, bg, fg, *palette, accent));
+    order.push("system".to_string());
+    for (id, name, kind, bg, fg, header, sidebar, border, muted, accent, palette) in catalog::CATALOG {
+        map.insert(
+            (*id).to_string(),
+            mk(id, name, kind, bg, fg, header, sidebar, border, muted, accent, *palette),
+        );
+        order.push((*id).to_string());
     }
-    map
+    (map, order)
 }
 
 /// Global registry. ORDER is the stable iteration order: system, builtins,
@@ -205,8 +223,7 @@ pub struct Registry {
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
-    let themes = builtin_themes();
-    let order = themes.keys().cloned().collect();
+    let (themes, order) = builtin_themes();
     RwLock::new(Registry { themes, order, user_ids: BTreeSet::new() })
 });
 

@@ -15,5 +15,5 @@ Description: native terminal emulator with a sub-agent workspace
  checkpoints.
  .
  Also included: a folder browser sidebar, running and previous layouts, a
- visual layout builder, 31 built-in themes with a live theme editor, four tab
- styles and four header styles. No webview, no tmux.
+ visual layout builder, 8 curated light and dark themes plus system with a live
+ theme editor, four tab styles and four header styles. No webview, no tmux.

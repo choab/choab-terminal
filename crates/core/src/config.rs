@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 pub const APP_ID: &str = "io.github.choab.ChoabTerminal";
 pub const APP_NAME: &str = "Choab Terminal";
-pub const VERSION: &str = "0.4.4";
+pub const VERSION: &str = "0.4.8";
 
 pub fn config_dir() -> PathBuf {
     crate::themes::config_dir()
@@ -24,7 +24,7 @@ pub fn config_file() -> PathBuf {
 pub fn default_settings() -> Map<String, Value> {
     serde_json::from_str(
         r#"{
-        "theme": "dracula",
+        "theme": "sweet-ambar-blue",
         "theme-chosen": false,
         "schema": 3,
         "font": "Adwaita Mono 11",
@@ -36,7 +36,6 @@ pub fn default_settings() -> Map<String, Value> {
         "pane-gap": 4,
         "line-height": 1.05,
         "show-statusbar": true,
-        "sync-scroll": true,
         "show-workflow-bar": true,
         "show-inline-checkpoints": false,
         "clean-mode": true,

@@ -1,6 +1,6 @@
 {
   "name": "choab-terminal-pi",
-  "version": "0.4.4",
+  "version": "0.4.8",
   "description": "Pi extension and skill for driving Choab Terminal panes, workflows and sub-agents",
   "license": "MIT",
   "homepage": "https://github.com/choab/choab-terminal",

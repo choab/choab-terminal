@@ -95,10 +95,34 @@ fn workspace_and_snippets() {
 // ---------------- themes ----------------
 
 #[test]
-fn catalogue_count_is_31() {
+fn catalogue_is_curated_and_distinct() {
     let _guard = THEME_LOCK.lock().unwrap();
     themes::reload_user_themes_from(Path::new("/nonexistent-grove-test/themes.json"));
-    assert_eq!(themes::order().len(), 31);
+    // 8 hand-crafted themes (4 deep dark + 4 opposite light) plus `system`.
+    assert_eq!(
+        themes::order(),
+        vec![
+            "system",
+            "sweet-ambar-blue",
+            "tokyo-night",
+            "dracula",
+            "gruvbox-dark",
+            "github-light",
+            "tokyo-day",
+            "catppuccin-latte",
+            "gruvbox-light",
+        ]
+    );
+
+    for id in ["sweet-ambar-blue", "tokyo-night", "dracula", "gruvbox-dark"] {
+        let t = themes::get(Some(id));
+        assert_eq!(t.kind, "dark", "{id} must be dark");
+        assert_ne!(t.sidebar, t.header, "{id} should separate sidebar and header tones");
+    }
+    for id in ["github-light", "tokyo-day", "catppuccin-latte", "gruvbox-light"] {
+        let t = themes::get(Some(id));
+        assert_eq!(t.kind, "light", "{id} must be light");
+    }
 }
 
 #[test]

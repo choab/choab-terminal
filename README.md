@@ -25,7 +25,8 @@ builder, and a built-in theme editor — written in **Rust** (`gtk4-rs` +
 - **Sidebar: Folder Browser, Live & Previous Layouts**
   - **Files**: Pill breadcrumb navigation, instant folder filter search, and one-click *"New terminal in current folder"* banner.
   - **Running & Previous Layouts**: Multiple layout sessions stay alive simultaneously in **RUNNING LAYOUTS**. Any closed or previously opened layout is remembered in **PREVIOUS LAYOUTS** (`config.json`) for one-click reopening, alongside **SAVED LAYOUT FILES** (`~/.config/choab-terminal/layouts/*.json`) and **SAVED WORKSPACES**.
-- **31 Built-in Themes + Live Theme Editor**
+- **8 Curated Light & Dark Themes + System + Live Theme Editor**
+  - Four deep dark themes paired with their four opposite light counterparts, each with hand-tuned header, sidebar, border and accent tones.
   - Built-in **Theme Editor** in Preferences with colour pickers for background, foreground, accent, cursor, all 16 ANSI colours, and chrome overrides, saved to `~/.config/choab-terminal/themes.json` and hot-reloaded live.
 - **CLI Subagent Relay & Pi Extension**
   - Drive panes and coordinate visible CLI subagents from any shell, or from Pi through the bundled extension (`extensions/choab-subagents.ts`, installed with `pi install git:github.com/choab/choab-terminal`):
@@ -82,7 +83,7 @@ sh packaging/build-packages.sh deb   # or just one format
 All four artefacts come from the same staged tree, so the binary in the .deb,
 the .rpm, the Flatpak bundle and the tarball are byte-identical.
 
-Pushing a `v*` tag (`git tag v0.4.3 && git push origin v0.4.3`) makes
+Pushing a `v*` tag (`git tag v0.4.8 && git push origin v0.4.8`) makes
 `.github/workflows/release.yml` build that tarball and attach it to a GitHub
 Release, after checking the tag matches `VERSION` in `crates/core/src/config.rs`.
 
@@ -94,7 +95,7 @@ This repository is also a [Pi package](https://pi.dev/packages), so the agent
 integration is versioned with the terminal it drives:
 
 ```sh
-pi install git:github.com/choab/choab-terminal@v0.4.4
+pi install git:github.com/choab/choab-terminal@v0.4.8
 ```
 
 That installs two resources:
@@ -131,7 +132,7 @@ choab-terminal/
 ├── Cargo.toml                  workspace root
 ├── AGENTS.md                   subagent CLI & workflow reference for coding agents
 ├── crates/
-│   ├── core/                   choab-core: config, 31 themes, user themes, layouts (no GTK)
+│   ├── core/                   choab-core: config, 8 curated themes, user themes, layouts (no GTK)
 │   └── choab-terminal/         choab-terminal: GTK4 + libadwaita + alacritty_terminal UI
 │       ├── src/
 │       │   ├── main.rs         CLI entry, session restore, themes.json file watcher
@@ -143,6 +144,7 @@ choab-terminal/
 │       │   ├── prefs.rs        preferences dialog + live theme editor
 │       │   ├── editor.rs       visual layout builder + raw JSON editor
 │       │   ├── style.rs        dynamic per-theme CSS generator
+│       │   ├── icons.rs        compiled-in choab-*-symbolic icon set (assets/icons/)
 │       │   └── paths.rs        runtime mirror paths for `choab-terminal read`
 │       └── style.css           application chrome stylesheet
 ├── extensions/                 Pi extension: the choab_* agent tools (TypeScript)

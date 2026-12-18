@@ -917,7 +917,7 @@ impl TabStrip {
         inner.set_valign(gtk::Align::End);
         inner.set_halign(gtk::Align::Start);
 
-        let plus = gtk::Button::from_icon_name("tab-new-symbolic");
+        let plus = gtk::Button::from_icon_name("choab-plus-symbolic");
         plus.add_css_class("flat");
         plus.add_css_class("grove-tab-new");
         plus.set_valign(gtk::Align::Center);
@@ -1081,7 +1081,7 @@ impl TabStrip {
                 button.append(&badge);
             }
 
-            let close = gtk::Button::from_icon_name("window-close-symbolic");
+            let close = gtk::Button::from_icon_name("choab-close-symbolic");
             close.add_css_class("flat");
             close.add_css_class("grove-tab-close");
             close.set_valign(gtk::Align::Center);

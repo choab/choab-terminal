@@ -10,10 +10,11 @@ use adw::prelude::*;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
+use alacritty_terminal::term::{viewport_to_point, Config as TermConfig, Term, TermMode};
 use alacritty_terminal::tty::{self, Options as TtyOptions, Shell};
 use glib::subclass::prelude::*;
 use gtk4 as gtk;
@@ -301,8 +302,11 @@ pub(crate) struct TermState {
     last_title: RefCell<String>,
     last_size: Cell<(usize, usize)>,
     created_at: std::time::Instant,
-    selection: RefCell<Option<((usize, usize), (usize, usize))>>,
     drag_origin: Cell<(f64, f64)>,
+    drag_last_pos: Cell<(f64, f64)>,
+    drag_moved: Cell<bool>,
+    dragging_selection: Cell<bool>,
+    drag_autoscroll_active: Cell<bool>,
     /// Last copy/paste/OSC 52 text, used to answer OSC 52 clipboard queries
     /// synchronously (GTK clipboard reads are async).
     clipboard_cache: RefCell<String>,
@@ -355,58 +359,56 @@ impl TermState {
     }
 
     fn selected_text(&self) -> Option<String> {
-        let sel = (*self.selection.borrow())?;
-        let (start, end) = order_points(sel.0, sel.1);
         let term = self.term.lock_unfair();
-        let content = term.renderable_content();
-        let offset = content.display_offset as i32;
-        let mut rows: std::collections::BTreeMap<usize, Vec<(usize, char)>> =
-            std::collections::BTreeMap::new();
-        for item in content.display_iter {
-            let vline = item.point.line.0 + offset;
-            if vline < 0 {
-                continue;
-            }
-            let line = vline as usize;
-            let col = item.point.column.0.max(0) as usize;
-            if item
-                .cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            if point_in_selection((line, col), start, end) {
-                rows.entry(line).or_default().push((col, item.cell.c));
-            }
-        }
-        if rows.is_empty() {
-            return None;
-        }
-        let mut out = Vec::new();
-        for (_line, mut cells) in rows {
-            cells.sort_by_key(|(col, _)| *col);
-            let s: String = cells.into_iter().map(|(_, ch)| ch).collect();
-            out.push(s.trim_end().to_string());
-        }
-        let joined = out.join("\n");
-        if joined.is_empty() {
-            None
-        } else {
-            Some(joined)
-        }
+        term.selection_to_string().filter(|s| !s.is_empty())
     }
 
-    fn pixel_to_cell(&self, x: f64, y: f64) -> (usize, usize) {
+    fn pixel_to_cell_and_side(&self, x: f64, y: f64) -> (usize, usize, Side) {
         let cw = self.cell_w.get().max(1.0);
         let ch = self.cell_h.get().max(1.0);
         let (cols, rows) = self.last_size.get();
-        let col = (x.max(0.0) / cw).floor() as usize;
-        let line = (y.max(0.0) / ch).floor() as usize;
-        (
-            line.min(rows.saturating_sub(1)),
-            col.min(cols.saturating_sub(1)),
-        )
+        let row = if y < 0.0 {
+            0
+        } else {
+            ((y / ch).floor() as usize).min(rows.saturating_sub(1))
+        };
+        let (col, side) = if x < 0.0 || cols == 0 {
+            (0, Side::Left)
+        } else {
+            let raw_col = (x / cw).floor() as usize;
+            if raw_col >= cols {
+                (cols - 1, Side::Right)
+            } else {
+                let side = if x - (raw_col as f64) * cw < cw * 0.5 {
+                    Side::Left
+                } else {
+                    Side::Right
+                };
+                (raw_col, side)
+            }
+        };
+        (row, col, side)
+    }
+
+    fn pixel_to_cell(&self, x: f64, y: f64) -> (usize, usize) {
+        let (row, col, _) = self.pixel_to_cell_and_side(x, y);
+        (row, col)
+    }
+
+    fn start_selection_at_pixel(&self, x: f64, y: f64) {
+        let (row, col, side) = self.pixel_to_cell_and_side(x, y);
+        let mut term = self.term.lock_unfair();
+        let pt = viewport_to_point(term.grid().display_offset(), Point::new(row, Column(col)));
+        term.selection = Some(Selection::new(SelectionType::Simple, pt, side));
+    }
+
+    fn update_selection_at_pixel(&self, x: f64, y: f64) {
+        let (row, col, side) = self.pixel_to_cell_and_side(x, y);
+        let mut term = self.term.lock_unfair();
+        let pt = viewport_to_point(term.grid().display_offset(), Point::new(row, Column(col)));
+        if let Some(sel) = term.selection.as_mut() {
+            sel.update(pt, side);
+        }
     }
 
     fn resize_terminal(&self, width: i32, height: i32) {
@@ -716,23 +718,50 @@ fn detect_workflow_line(line: &str) -> Option<(String, String, MarkerKind)> {
     None
 }
 
-fn order_points(
-    a: (usize, usize),
-    b: (usize, usize),
-) -> ((usize, usize), (usize, usize)) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
+/// Compute visible `(viewport_row, start_col, end_col)` spans for a grid
+/// `SelectionRange` at the given `display_offset` and viewport dimensions.
+fn visible_selection_spans(
+    selection: SelectionRange,
+    display_offset: usize,
+    total_rows: usize,
+    total_cols: usize,
+) -> Vec<(usize, usize, usize)> {
+    if total_rows == 0 || total_cols == 0 {
+        return Vec::new();
     }
-}
-
-fn point_in_selection(
-    pt: (usize, usize),
-    start: (usize, usize),
-    end: (usize, usize),
-) -> bool {
-    pt >= start && pt <= end
+    let offset = display_offset as i32;
+    let last_col = total_cols - 1;
+    let vis_start = selection.start.line.0.max(-offset);
+    let vis_end = selection.end.line.0.min(total_rows as i32 - 1 - offset);
+    if vis_start > vis_end {
+        return Vec::new();
+    }
+    let mut spans = Vec::with_capacity((vis_end - vis_start + 1) as usize);
+    for grid_line in vis_start..=vis_end {
+        let vline = (grid_line + offset) as usize;
+        let (c0, c1) = if selection.is_block {
+            (
+                selection.start.column.0.min(last_col),
+                selection.end.column.0.min(last_col),
+            )
+        } else {
+            let c0 = if grid_line == selection.start.line.0 {
+                selection.start.column.0.min(last_col)
+            } else {
+                0
+            };
+            let c1 = if grid_line == selection.end.line.0 {
+                selection.end.column.0.min(last_col)
+            } else {
+                last_col
+            };
+            (c0, c1)
+        };
+        if c1 >= c0 {
+            spans.push((vline, c0, c1));
+        }
+    }
+    spans
 }
 
 struct Dims {
@@ -1010,8 +1039,11 @@ impl TerminalWidget {
             last_title: RefCell::new(String::new()),
             last_size: Cell::new((80, 24)),
             created_at: std::time::Instant::now(),
-            selection: RefCell::new(None),
             drag_origin: Cell::new((0.0, 0.0)),
+            drag_last_pos: Cell::new((0.0, 0.0)),
+            drag_moved: Cell::new(false),
+            dragging_selection: Cell::new(false),
+            drag_autoscroll_active: Cell::new(false),
             clipboard_cache: RefCell::new(String::new()),
             pointer_cell: Cell::new((0, 0)),
             mouse_down: Cell::new(false),
@@ -2148,14 +2180,19 @@ impl TerminalWidget {
     }
 
     pub fn select_all(&self) {
-        let (cols, rows) = self.state.last_size.get();
-        *self.state.selection.borrow_mut() =
-            Some(((0, 0), (rows.saturating_sub(1), cols.saturating_sub(1))));
+        {
+            let mut term = self.state.term.lock_unfair();
+            let start = Point::new(term.topmost_line(), Column(0));
+            let end = Point::new(term.bottommost_line(), term.last_column());
+            let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+            sel.update(end, Side::Right);
+            term.selection = Some(sel);
+        }
         self.area.queue_draw();
     }
 
     pub fn clear(&self) {
-        *self.state.selection.borrow_mut() = None;
+        self.state.term.lock_unfair().selection = None;
         self.state.write(b"\x0c".to_vec());
         self.area.queue_draw();
     }
@@ -2173,6 +2210,7 @@ impl TerminalWidget {
     #[allow(dead_code)]
     pub fn scroll(&self, lines: i32) {
         self.state.term.lock().scroll_display(Scroll::Delta(-lines));
+        self.state.sync_scrollbar();
         self.area.queue_draw();
     }
 
@@ -2331,7 +2369,8 @@ fn render(
 
     let term = state.term.lock_unfair();
     let content = term.renderable_content();
-    let display_offset = content.display_offset as i32;
+    let display_offset_u = content.display_offset;
+    let display_offset = display_offset_u as i32;
     let (total_cols, total_rows) = state.last_size.get();
 
     // background
@@ -2345,7 +2384,7 @@ fn render(
     let size = (state.font_size.get() * state.font_scale.get()).max(1.0);
     let font_desc = pango::FontDescription::from_string(&format!("{family} {size:.2}"));
 
-    let selection = (*state.selection.borrow()).map(|(a, b)| order_points(a, b));
+    let selection = content.selection;
 
     let cursor = content.cursor;
     let cursor_vline = cursor.point.line.0 + display_offset;
@@ -2516,24 +2555,17 @@ fn render(
         snapshot.restore();
     }
 
-    // draw selection overlay
-    if let Some((start, end)) = selection {
-        for line in start.0..=end.0 {
-            let c0 = if line == start.0 { start.1 } else { 0 };
-            let c1 = if line == end.0 {
-                end.1
-            } else {
-                total_cols.saturating_sub(1)
-            };
-            if c1 >= c0 {
-                let x = (c0 as f64 * cw) as f32;
-                let y = (line as f64 * ch) as f32;
-                let w = (((c1 - c0 + 1) as f64 * cw) as f32).max(1.0);
-                snapshot.append_color(
-                    &palette.selection_bg,
-                    &graphene::Rect::new(x, y, w, ch as f32),
-                );
-            }
+    // draw selection overlay (anchored to grid lines so it moves with scrollback)
+    if let Some(sel) = selection {
+        for (line, c0, c1) in visible_selection_spans(sel, display_offset_u, total_rows, total_cols)
+        {
+            let x = (c0 as f64 * cw) as f32;
+            let y = (line as f64 * ch) as f32;
+            let w = (((c1 - c0 + 1) as f64 * cw) as f32).max(1.0);
+            snapshot.append_color(
+                &palette.selection_bg,
+                &graphene::Rect::new(x, y, w, ch as f32),
+            );
         }
     }
 
@@ -3020,8 +3052,12 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
                 };
 
                 if let Some(mut bytes) = bytes {
-                    *state.selection.borrow_mut() = None;
-                    state.term.lock().scroll_display(Scroll::Bottom);
+                    {
+                        let mut term = state.term.lock_unfair();
+                        term.selection = None;
+                        term.scroll_display(Scroll::Bottom);
+                    }
+                    state.sync_scrollbar();
                     if alt && bytes.first() != Some(&0x1b) {
                         bytes.insert(0, 0x1b);
                     }
@@ -3124,6 +3160,11 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
             };
 
             if after_offset != before_offset {
+                if state.dragging_selection.get() {
+                    state.drag_moved.set(true);
+                    let (px, py) = state.drag_last_pos.get();
+                    state.update_selection_at_pixel(px, py);
+                }
                 area.queue_draw();
                 state.emit_user_scroll();
                 glib::Propagation::Stop
@@ -3143,18 +3184,52 @@ fn install_input_handlers(widget: &Rc<TerminalWidget>, on_zoom: Rc<dyn Fn(i32)>)
 /// coordinates of the given widget.
 ///
 /// `gdk::Event::position()` is surface-relative, while gestures report widget
-/// coordinates. Feeding surface coordinates to `pixel_to_cell` shifts clicks by
-/// the whole pane offset inside the window (the "selection starts a few rows
-/// too low" bug).
+/// coordinates. Two offsets stand between the two: a GTK4 toplevel paints its
+/// client-side shadow inside the surface, so the root widget is inset from the
+/// surface origin (`GtkNative::surface_transform`), and the widget itself sits
+/// somewhere inside that root. Subtracting only the widget bounds leaves the
+/// surface inset in play, which pushes every forwarded click down and right by
+/// up to one text row — the "selection lands on the row below the pointer" bug.
 fn event_point_in_widget<W: IsA<gtk::Widget>>(widget: &W, x: f64, y: f64) -> (f64, f64) {
     let this = widget.upcast_ref::<gtk::Widget>();
     let Some(root) = this.root() else {
         return (x, y);
     };
-    let Some(bounds) = this.compute_bounds(&root) else {
-        return (x, y);
+    // Surface -> root widget: undo the client-side shadow/decoration inset.
+    let inset = match this.native() {
+        Some(native) => native.surface_transform(),
+        None => (0.0, 0.0),
     };
-    (x - bounds.x() as f64, y - bounds.y() as f64)
+    let point = graphene::Point::new((x - inset.0) as f32, (y - inset.1) as f32);
+    // Root widget -> this widget: let GTK resolve the widget's nesting itself.
+    match root.compute_point(this, &point) {
+        Some(p) => (p.x() as f64, p.y() as f64),
+        None => (x - inset.0, y - inset.1),
+    }
+}
+
+/// Pointer-to-cell diagnostics, off unless `CHOAB_DEBUG_POINTER` is set.
+///
+/// `CHOAB_DEBUG_POINTER=1` writes to stderr; any other value is treated as a
+/// file path to append to, which is the easy way to capture a drag from a
+/// desktop-launched window (`CHOAB_DEBUG_POINTER=/tmp/choab-pointer.log`).
+fn pointer_debug(line: &str) {
+    let Some(target) = std::env::var_os("CHOAB_DEBUG_POINTER") else {
+        return;
+    };
+    let target = target.to_string_lossy().into_owned();
+    if target.is_empty() || target == "1" {
+        eprintln!("DBG {line}");
+        return;
+    }
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target)
+    {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
@@ -3190,6 +3265,17 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
                     area.grab_focus();
                     let (sx, sy) = button.position().unwrap_or((0.0, 0.0));
                     let (x, y) = event_point_in_widget(&area, sx, sy);
+                    if std::env::var_os("CHOAB_DEBUG_POINTER").is_some() {
+                        let bounds = area
+                            .root()
+                            .and_then(|r| area.compute_bounds(&r))
+                            .map(|b| (b.x(), b.y()));
+                        pointer_debug(&format!(
+                            "legacy_press surface=({sx:.2},{sy:.2}) local=({x:.2},{y:.2}) bounds={bounds:?} ch={:.3} cell={:?}",
+                            state.cell_h.get(),
+                            state.pixel_to_cell(x, y),
+                        ));
+                    }
                     let cell = state.pixel_to_cell(x, y);
                     state.pointer_cell.set(cell);
                     state.mouse_down.set(true);
@@ -3254,9 +3340,29 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let state = state.clone();
         let weak_area = area.downgrade();
         drag.connect_drag_begin(move |_g, x, y| {
+            if std::env::var_os("CHOAB_DEBUG_POINTER").is_some() {
+                if let Some(a) = weak_area.upgrade() {
+                    let bounds = a
+                        .root()
+                        .and_then(|r| a.compute_bounds(&r))
+                        .map(|b| (b.x(), b.y(), b.width(), b.height()));
+                    pointer_debug(&format!(
+                        "drag_begin x={x:.2} y={y:.2} area_w={} area_h={} bounds={bounds:?} cw={:.3} ch={:.3} size={:?} cell={:?}",
+                        a.width(),
+                        a.height(),
+                        state.cell_w.get(),
+                        state.cell_h.get(),
+                        state.last_size.get(),
+                        state.pixel_to_cell(x, y),
+                    ));
+                }
+            }
             state.drag_origin.set((x, y));
+            state.drag_last_pos.set((x, y));
+            state.drag_moved.set(false);
             // The running app owns the mouse: leave selection to it.
             if state.mouse_down.get() {
+                state.dragging_selection.set(false);
                 return;
             }
             if let Some(a) = weak_area.upgrade() {
@@ -3264,10 +3370,12 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
                 // Clicking within the rightmost 8px scrubs the scrollback minimap track when markers exist
                 if !state.markers.borrow().is_empty() && x >= (a.width() as f64 - 8.0).max(20.0) {
                     state.scrubbing_minimap.set(true);
+                    state.dragging_selection.set(false);
                     state.scrub_to_y(y, a.height() as f64);
                 } else {
                     state.scrubbing_minimap.set(false);
-                    *state.selection.borrow_mut() = None;
+                    state.dragging_selection.set(true);
+                    state.start_selection_at_pixel(x, y);
                 }
                 a.queue_draw();
             }
@@ -3288,14 +3396,65 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
                 }
                 return;
             }
-            if dx.hypot(dy) < 3.0 {
-                return;
+            let cur_x = ox + dx;
+            let cur_y = oy + dy;
+            state.drag_last_pos.set((cur_x, cur_y));
+            if !state.drag_moved.get() {
+                if dx.hypot(dy) < 3.0 {
+                    return;
+                }
+                state.drag_moved.set(true);
             }
-            let start = state.pixel_to_cell(ox, oy);
-            let end = state.pixel_to_cell(ox + dx, oy + dy);
-            *state.selection.borrow_mut() = Some((start, end));
+            state.update_selection_at_pixel(cur_x, cur_y);
+            if std::env::var_os("CHOAB_DEBUG_POINTER").is_some() {
+                let range = state.term.lock_unfair().renderable_content().selection;
+                pointer_debug(&format!(
+                    "drag_update dx={dx:.1} dy={dy:.1} cur=({cur_x:.1},{cur_y:.1}) cell={:?} range={:?}",
+                    state.pixel_to_cell(cur_x, cur_y),
+                    range.map(|r| (r.start.line.0, r.start.column.0, r.end.line.0, r.end.column.0)),
+                ));
+            }
             if let Some(a) = weak_area.upgrade() {
                 a.queue_draw();
+                let h = a.height() as f64;
+                if (cur_y < 0.0 || cur_y >= h) && !state.drag_autoscroll_active.get() {
+                    state.drag_autoscroll_active.set(true);
+                    let st = state.clone();
+                    let weak_a = a.downgrade();
+                    glib::timeout_add_local(std::time::Duration::from_millis(45), move || {
+                        let Some(a) = weak_a.upgrade() else {
+                            st.drag_autoscroll_active.set(false);
+                            return glib::ControlFlow::Break;
+                        };
+                        if !st.dragging_selection.get() {
+                            st.drag_autoscroll_active.set(false);
+                            return glib::ControlFlow::Break;
+                        }
+                        let (px, py) = st.drag_last_pos.get();
+                        let h = a.height() as f64;
+                        let ch = st.cell_h.get().max(1.0);
+                        let delta = if py < 0.0 {
+                            ((-py / ch).ceil() as i32).clamp(1, 5)
+                        } else if py >= h {
+                            -(((py - h) / ch).ceil() as i32).clamp(1, 5)
+                        } else {
+                            st.drag_autoscroll_active.set(false);
+                            return glib::ControlFlow::Break;
+                        };
+                        let changed = {
+                            let mut term = st.term.lock_unfair();
+                            let before = term.grid().display_offset();
+                            term.scroll_display(Scroll::Delta(delta));
+                            term.grid().display_offset() != before
+                        };
+                        if changed {
+                            st.update_selection_at_pixel(px, py);
+                            st.emit_user_scroll();
+                            a.queue_draw();
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                }
             }
         });
     }
@@ -3303,6 +3462,11 @@ fn install_selection_and_menu(widget: &Rc<TerminalWidget>) {
         let state = state.clone();
         drag.connect_drag_end(move |_, _, _| {
             state.scrubbing_minimap.set(false);
+            state.dragging_selection.set(false);
+            if !state.drag_moved.get() {
+                state.term.lock_unfair().selection = None;
+            }
+            state.drag_moved.set(false);
         });
     }
     area.add_controller(drag);
@@ -3682,5 +3846,168 @@ mod paste_tests {
     #[test]
     fn plain_paste_maps_newlines_to_enter() {
         assert_eq!(paste_payload("cargo test\nls\n", false), "cargo test\rls\r");
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use vte::ansi::Processor;
+
+    fn make_term_with_lines(rows: usize, cols: usize, total_lines: usize) -> Term<VoidListener> {
+        let dims = Dims {
+            columns: cols,
+            screen_lines: rows,
+        };
+        let cfg = TermConfig {
+            scrolling_history: 1000,
+            ..TermConfig::default()
+        };
+        let mut term = Term::new(cfg, &dims, VoidListener);
+        let mut parser: Processor = Processor::new();
+        for i in 0..total_lines {
+            let line = if i + 1 < total_lines {
+                format!("line-{i:02}\r\n")
+            } else {
+                format!("line-{i:02}")
+            };
+            parser.advance(&mut term, line.as_bytes());
+        }
+        term
+    }
+
+    #[test]
+    fn selection_follows_scroll_offset_and_clips_to_viewport() {
+        // 10 visible rows, 30 lines total -> 20 lines in scrollback history.
+        // Live viewport rows 0..10 hold line-20..line-29.
+        let mut term = make_term_with_lines(10, 20, 30);
+        assert_eq!(term.grid().history_size(), 20);
+
+        // Select viewport rows 2..=4 ("line-22", "line-23", "line-24") while at bottom.
+        let start = viewport_to_point(term.grid().display_offset(), Point::new(2, Column(0)));
+        let end = viewport_to_point(term.grid().display_offset(), Point::new(4, Column(6)));
+        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+        sel.update(end, Side::Right);
+        term.selection = Some(sel);
+
+        let expected_text = "line-22\nline-23\nline-24";
+        assert_eq!(term.selection_to_string().as_deref(), Some(expected_text));
+
+        // At display_offset = 0, spans sit on viewport rows 2, 3, 4.
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, 0, 10, 20),
+            vec![(2, 0, 19), (3, 0, 19), (4, 0, 6)]
+        );
+
+        // Scroll up 3 lines (scrollbar moved up): text moves DOWN 3 rows -> rows 5, 6, 7.
+        term.scroll_display(Scroll::Delta(3));
+        assert_eq!(term.grid().display_offset(), 3);
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, term.grid().display_offset(), 10, 20),
+            vec![(5, 0, 19), (6, 0, 19), (7, 0, 6)]
+        );
+        assert_eq!(term.selection_to_string().as_deref(), Some(expected_text));
+
+        // Scroll up 4 more lines (offset 7): row 2->9 visible, rows 3 & 4 off bottom!
+        term.scroll_display(Scroll::Delta(4));
+        assert_eq!(term.grid().display_offset(), 7);
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, term.grid().display_offset(), 10, 20),
+            vec![(9, 0, 19)]
+        );
+        assert_eq!(term.selection_to_string().as_deref(), Some(expected_text));
+
+        // Scroll up 1 more line (offset 8): selection is completely off the bottom.
+        term.scroll_display(Scroll::Delta(1));
+        let range = term.renderable_content().selection.unwrap();
+        assert!(visible_selection_spans(range, term.grid().display_offset(), 10, 20).is_empty());
+        // Copy STILL copies the exact selected text even while scrolled away!
+        assert_eq!(term.selection_to_string().as_deref(), Some(expected_text));
+    }
+
+    #[test]
+    fn selection_started_in_scrollback_follows_scrollbar_up_and_down() {
+        let mut term = make_term_with_lines(10, 20, 30);
+        // Scroll up 15 lines -> viewport rows 0..10 show line-05..line-14.
+        term.scroll_display(Scroll::Delta(15));
+        assert_eq!(term.grid().display_offset(), 15);
+
+        // Select viewport rows 1..=2 ("line-06", "line-07")
+        let start = viewport_to_point(term.grid().display_offset(), Point::new(1, Column(0)));
+        let end = viewport_to_point(term.grid().display_offset(), Point::new(2, Column(6)));
+        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+        sel.update(end, Side::Right);
+        term.selection = Some(sel);
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("line-06\nline-07")
+        );
+
+        // Scroll down 2 lines (offset 13): row 1->-1 (clipped off top), row 2->0 (visible at top).
+        term.scroll_display(Scroll::Delta(-2));
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, term.grid().display_offset(), 10, 20),
+            vec![(0, 0, 6)]
+        );
+
+        // Scroll up 5 lines (offset 18): rows shift down to viewport rows 4 and 5.
+        term.scroll_display(Scroll::Delta(5));
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, term.grid().display_offset(), 10, 20),
+            vec![(4, 0, 19), (5, 0, 6)]
+        );
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("line-06\nline-07")
+        );
+    }
+
+    #[test]
+    fn selection_moves_up_when_new_output_scrolls_screen() {
+        let mut term = make_term_with_lines(10, 20, 15);
+        // Live viewport shows line-05..line-14. Select row 5 ("line-10").
+        let start = viewport_to_point(0, Point::new(5, Column(0)));
+        let end = viewport_to_point(0, Point::new(5, Column(6)));
+        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+        sel.update(end, Side::Right);
+        term.selection = Some(sel);
+        assert_eq!(term.selection_to_string().as_deref(), Some("line-10"));
+
+        // Feed 3 new lines of PTY output -> everything scrolls UP 3 rows!
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"\r\nnew-1\r\nnew-2\r\nnew-3");
+
+        let range = term.renderable_content().selection.unwrap();
+        assert_eq!(
+            visible_selection_spans(range, term.grid().display_offset(), 10, 20),
+            vec![(2, 0, 6)]
+        );
+        assert_eq!(term.selection_to_string().as_deref(), Some("line-10"));
+    }
+
+    #[test]
+    fn select_all_spans_history_and_clips_to_visible_rows() {
+        let mut term = make_term_with_lines(5, 10, 12);
+        let start = Point::new(term.topmost_line(), Column(0));
+        let end = Point::new(term.bottommost_line(), term.last_column());
+        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+        sel.update(end, Side::Right);
+        term.selection = Some(sel);
+
+        let range = term.renderable_content().selection.unwrap();
+        let spans = visible_selection_spans(range, term.grid().display_offset(), 5, 10);
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[0], (0, 0, 9));
+        assert_eq!(spans[4], (4, 0, 9));
+
+        let text = term.selection_to_string().unwrap();
+        assert!(text.starts_with("line-00\n"));
+        assert!(text.ends_with("line-11"));
     }
 }

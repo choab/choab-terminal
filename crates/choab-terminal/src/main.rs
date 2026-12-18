@@ -3,6 +3,7 @@
 
 mod browser;
 mod editor;
+mod icons;
 mod panes;
 mod paths;
 mod prefs;
@@ -198,6 +199,7 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|app| {
         paths::clean_runtime_dir();
         install_app_icon();
+        icons::install();
         choab_core::themes::reload_user_themes();
         load_css();
         apply_theme();
@@ -1658,6 +1660,14 @@ pub fn restore_session_if_configured(
 }
 
 pub fn maybe_schedule_screenshot(window: &Rc<window::Window>) {
+    // Design/debug hook: open the preferences dialog so it can be captured too.
+    if std::env::var_os("GROVE_OPEN_PREFS").is_some() {
+        let win = window.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+            win.open_preferences();
+        });
+    }
+
     let Ok(path) = std::env::var("GROVE_SCREENSHOT") else {
         return;
     };

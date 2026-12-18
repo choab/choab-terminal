@@ -265,44 +265,49 @@ impl Window {
             .build();
 
         let sidebar_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
+            .icon_name("choab-sidebar-symbolic")
             .tooltip_text("Show or hide the sidebar (F9)")
             .valign(gtk::Align::Center)
             .build();
         sidebar_toggle.add_css_class("grove-sidebar-toggle");
+        sidebar_toggle.add_css_class("grove-icon-btn");
         content_header.pack_start(&sidebar_toggle);
         content_header.pack_start(&titles);
 
         let menu_button = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
+            .icon_name("choab-menu-symbolic")
             .tooltip_text("Main menu")
             .valign(gtk::Align::Center)
             .menu_model(&build_main_menu())
             .build();
+        menu_button.add_css_class("grove-icon-btn");
         content_header.pack_end(&menu_button);
 
         let prefs_button = gtk::Button::builder()
-            .icon_name("emblem-system-symbolic")
+            .icon_name("choab-settings-symbolic")
             .tooltip_text("Preferences & Theme Editor (Ctrl+,)")
             .valign(gtk::Align::Center)
             .action_name("win.preferences")
             .build();
+        prefs_button.add_css_class("grove-icon-btn");
         content_header.pack_end(&prefs_button);
 
         let builder_button = gtk::Button::builder()
-            .icon_name("document-edit-symbolic")
+            .icon_name("choab-layouts-symbolic")
             .tooltip_text("Visual Layout Builder")
             .valign(gtk::Align::Center)
             .action_name("win.layout-edit")
             .build();
+        builder_button.add_css_class("grove-icon-btn");
         content_header.pack_end(&builder_button);
 
         let split_button = gtk::MenuButton::builder()
-            .icon_name("view-dual-symbolic")
+            .icon_name("choab-split-right-symbolic")
             .tooltip_text("Split the focused pane")
             .valign(gtk::Align::Center)
             .menu_model(&build_split_menu())
             .build();
+        split_button.add_css_class("grove-icon-btn");
         content_header.pack_end(&split_button);
 
         // Bottom status bar
@@ -435,8 +440,8 @@ impl Window {
         // Sidebar
         let view_stack = adw::ViewStack::new();
         let page_toggle = Segmented::new(&[
-            ("files", "folder-symbolic", "Files"),
-            ("layouts", "view-grid-symbolic", "Running layouts"),
+            ("files", "choab-files-symbolic", "Files"),
+            ("layouts", "choab-layouts-symbolic", "Running layouts"),
         ]);
 
         let sidebar_header = adw::HeaderBar::builder()
@@ -446,14 +451,14 @@ impl Window {
             .build();
 
         let sidebar_menu_btn = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
+            .icon_name("choab-menu-symbolic")
             .tooltip_text("Sidebar actions")
             .menu_model(&build_sidebar_menu())
             .build();
         sidebar_header.pack_end(&sidebar_menu_btn);
 
         let new_here = gtk::Button::builder()
-            .icon_name("utilities-terminal-symbolic")
+            .icon_name("choab-terminal-symbolic")
             .tooltip_text("New terminal in this folder")
             .action_name("win.new-tab-here")
             .build();

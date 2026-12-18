@@ -45,10 +45,11 @@ pub fn show_preferences(
     });
 
     dialog.add(&state.build_appearance_page());
-    dialog.add(&state.build_agents_page());
-    dialog.add(&state.build_editor_page());
     dialog.add(&state.build_shell_page());
     dialog.add(&state.build_layout_page());
+    dialog.add(&state.build_agents_page());
+    dialog.add(&state.build_editor_page());
+    dialog.add(&state.build_advanced_page());
 
     state.refresh_editor_combo();
     state.seed_from_current();
@@ -175,6 +176,31 @@ impl PrefsState {
         row
     }
 
+    /// One switch that owns several config keys, for settings that used to be
+    /// split across near-duplicate toggles (close a pane / quit the app).
+    fn switch_row_multi(
+        self: &Rc<Self>,
+        title: &str,
+        subtitle: &str,
+        keys: &'static [&'static str],
+    ) -> adw::SwitchRow {
+        let active = keys
+            .iter()
+            .all(|key| self.config.borrow().get_bool(key));
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(active)
+            .build();
+        let state = self.clone();
+        row.connect_active_notify(move |r| {
+            for key in keys {
+                state.set_val(key, Value::Bool(r.is_active()));
+            }
+        });
+        row
+    }
+
     fn entry_row(self: &Rc<Self>, title: &str, subtitle: &str, key: &'static str) -> adw::EntryRow {
         let row = adw::EntryRow::builder()
             .title(title)
@@ -196,7 +222,7 @@ impl PrefsState {
             .icon_name("applications-graphics-symbolic")
             .build();
 
-        let group = adw::PreferencesGroup::builder().title("Terminal").build();
+        let group = adw::PreferencesGroup::builder().title("Theme").build();
         page.add(&group);
 
         let theme_row = self.combo_row(
@@ -237,7 +263,7 @@ impl PrefsState {
         group.add(&themes_row);
 
         let window_group = adw::PreferencesGroup::builder()
-            .title("Window and panes")
+            .title("Chrome")
             .description("Customise the tab strip, header bar, split pane cards and status bar.")
             .build();
         page.add(&window_group);
@@ -286,15 +312,6 @@ impl PrefsState {
             vec!["split".into(), "always".into(), "never".into()],
             "pane-headers",
         ));
-        window_group.add(&self.spin_row(
-            "Split pane gap",
-            "Space around split pane cards in pixels (0 for hairline dividers)",
-            "pane-gap",
-            0.0,
-            12.0,
-            1.0,
-            0,
-        ));
         window_group.add(&self.switch_row(
             "Dim unfocused panes",
             "Fade the terminals that do not have the keyboard focus",
@@ -315,11 +332,12 @@ impl PrefsState {
             "Timeline of subagent tasks, questions and results above multi-pane tabs",
             "show-workflow-bar",
         ));
-        window_group.add(&self.switch_row(
-            "Inline checkpoint row highlights",
-            "Tint historical checkpoint lines in scrollback (never drawn over the cursor line)",
-            "show-inline-checkpoints",
-        ));
+
+        let text_group = adw::PreferencesGroup::builder()
+            .title("Terminal text")
+            .description("Font, cursor and spacing of the terminal grid itself.")
+            .build();
+        page.add(&text_group);
 
         let font_row = adw::ActionRow::builder()
             .title("Font")
@@ -343,9 +361,9 @@ impl PrefsState {
             });
         }
         font_row.add_suffix(&font_btn);
-        group.add(&font_row);
+        text_group.add(&font_row);
 
-        group.add(&self.spin_row(
+        text_group.add(&self.spin_row(
             "Font scale",
             "Zoom kept across restarts",
             "font-scale",
@@ -354,7 +372,47 @@ impl PrefsState {
             0.05,
             2,
         ));
-        group.add(&self.spin_row(
+        text_group.add(&self.combo_row(
+            "Cursor",
+            "Shape of the text cursor",
+            &["Block".into(), "Beam".into(), "Underline".into()],
+            vec!["block".into(), "ibeam".into(), "underline".into()],
+            "cursor-shape",
+        ));
+        text_group.add(&self.switch_row(
+            "Cursor in the accent colour",
+            "Draw the cursor with the theme's accent instead of the foreground colour",
+            "cursor-accent",
+        ));
+        text_group.add(&self.switch_row(
+            "Blinking cursor",
+            "Blink the cursor when idle",
+            "cursor-blink",
+        ));
+        text_group.add(&self.combo_row(
+            "Bell",
+            "Flash the pane on a bell, or nothing",
+            &["Visual".into(), "None".into()],
+            vec!["visual".into(), "none".into()],
+            "bell",
+        ));
+
+        page
+    }
+
+    /// Nerd knobs: real options, but nothing a first run should have to read.
+    fn build_advanced_page(self: &Rc<Self>) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::builder()
+            .title("Advanced")
+            .icon_name("choab-settings-symbolic")
+            .build();
+
+        let geometry = adw::PreferencesGroup::builder()
+            .title("Geometry")
+            .description("Fine-tuning for dense or spacious setups.")
+            .build();
+        page.add(&geometry);
+        geometry.add(&self.spin_row(
             "Line height",
             "Vertical spacing multiplier for terminal rows (0.95 – 1.50)",
             "line-height",
@@ -363,33 +421,25 @@ impl PrefsState {
             0.05,
             2,
         ));
-        group.add(&self.combo_row(
-            "Cursor",
-            "Shape of the text cursor",
-            &["Block".into(), "Beam".into(), "Underline".into()],
-            vec!["block".into(), "ibeam".into(), "underline".into()],
-            "cursor-shape",
-        ));
-        group.add(&self.switch_row(
-            "Cursor in the accent colour",
-            "Draw the cursor with the theme's accent instead of the foreground colour",
-            "cursor-accent",
-        ));
-        group.add(&self.switch_row(
-            "Blinking cursor",
-            "Blink the cursor when idle",
-            "cursor-blink",
-        ));
-        group.add(&self.spin_row(
-            "Padding",
-            "Space around the text, in pixels",
+        geometry.add(&self.spin_row(
+            "Text padding",
+            "Space around the text inside a pane, in pixels",
             "padding",
             0.0,
             40.0,
             2.0,
             0,
         ));
-        group.add(&self.spin_row(
+        geometry.add(&self.spin_row(
+            "Split pane gap",
+            "Space around split pane cards in pixels (0 for hairline dividers)",
+            "pane-gap",
+            0.0,
+            12.0,
+            1.0,
+            0,
+        ));
+        geometry.add(&self.spin_row(
             "Window opacity",
             "0.5 – 1.0, needs a compositor",
             "opacity",
@@ -398,12 +448,25 @@ impl PrefsState {
             0.02,
             2,
         ));
-        group.add(&self.combo_row(
-            "Bell",
-            "Flash the pane on a bell, or nothing",
-            &["Visual".into(), "None".into()],
-            vec!["visual".into(), "none".into()],
-            "bell",
+
+        let scrollback = adw::PreferencesGroup::builder()
+            .title("Scrollback")
+            .description("History kept per pane; large values cost memory in every terminal.")
+            .build();
+        page.add(&scrollback);
+        scrollback.add(&self.spin_row(
+            "Scrollback lines",
+            "Lines kept in each terminal's history",
+            "scrollback",
+            1000.0,
+            500000.0,
+            1000.0,
+            0,
+        ));
+        scrollback.add(&self.switch_row(
+            "Inline checkpoint row highlights",
+            "Tint historical checkpoint lines in scrollback (never drawn over the cursor line)",
+            "show-inline-checkpoints",
         ));
 
         page
@@ -529,8 +592,8 @@ impl PrefsState {
 
     fn build_shell_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Shell")
-            .icon_name("utilities-terminal-symbolic")
+            .title("Shell & closing")
+            .icon_name("choab-terminal-symbolic")
             .build();
 
         let group = adw::PreferencesGroup::builder()
@@ -551,17 +614,10 @@ impl PrefsState {
             "~ and $VARS are expanded",
             "start-dir",
         ));
-        group.add(&self.spin_row(
-            "Scrollback",
-            "Lines kept in each terminal's history",
-            "scrollback",
-            1000.0,
-            500000.0,
-            1000.0,
-            0,
-        ));
 
-        let behaviour = adw::PreferencesGroup::builder().title("Behaviour").build();
+        let behaviour = adw::PreferencesGroup::builder()
+            .title("Closing panels and windows")
+            .build();
         page.add(&behaviour);
         behaviour.add(&self.switch_row(
             "Keep the pane after a command ends",
@@ -573,15 +629,10 @@ impl PrefsState {
             "Typing exit closes that pane, the tab when it was the last one, and the window when it was the last tab",
             "close-on-exit",
         ));
-        behaviour.add(&self.switch_row(
-            "Ask before closing a busy tab or pane",
-            "Confirm when a command is still running in the foreground",
-            "confirm-close",
-        ));
-        behaviour.add(&self.switch_row(
-            "Ask before quitting",
-            "Confirm when closing the window, listing any programs that are still running",
-            "confirm-exit",
+        behaviour.add(&self.switch_row_multi(
+            "Ask before closing running programs",
+            "Confirm when a pane, tab or the window would end a command that is still running",
+            &["confirm-close", "confirm-exit"],
         ));
 
         page
@@ -589,8 +640,8 @@ impl PrefsState {
 
     fn build_layout_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Layout")
-            .icon_name("preferences-desktop-symbolic")
+            .title("Workspace")
+            .icon_name("choab-layouts-symbolic")
             .build();
 
         let group = adw::PreferencesGroup::builder().title("Sidebar").build();
@@ -686,7 +737,7 @@ impl PrefsState {
     fn build_editor_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
             .title("Theme editor")
-            .icon_name("document-edit-symbolic")
+            .icon_name("choab-settings-symbolic")
             .build();
 
         let manage = adw::PreferencesGroup::builder()

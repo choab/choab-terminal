@@ -23,7 +23,7 @@
     </p>
     <p>
       Also included: a folder browser sidebar, running and previous layouts, a visual
-      layout builder, 31 built-in themes with a live theme editor, four tab styles and
+      layout builder, 8 curated light and dark themes plus system with a live theme editor, four tab styles and
       four header styles.
     </p>
     <p>
@@ -54,6 +54,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.8" date="2026-12-18">
+      <description>
+        <p>
+          Curated 8-theme light/dark catalogue with hand-tuned chrome surfaces,
+          a compiled-in symbolic icon set, reorganised preferences and
+          grid-accurate terminal selection with drag auto-scroll.
+        </p>
+      </description>
+    </release>
     <release version="0.4.3" date="2026-12-11">
       <description>
         <p>First packaged release: MIT license, portable tarball, .deb, .rpm and Flatpak bundle.</p>

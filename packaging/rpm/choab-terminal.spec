@@ -8,7 +8,7 @@
 %global debug_package %{nil}
 # build-packages.sh passes --define "_version <version>"; the fallback keeps a
 # bare `rpmbuild -bb` working for whoever forgets it.
-%global pkg_version %{?_version}%{!?_version:0.4.3}
+%global pkg_version %{?_version}%{!?_version:0.4.8}
 
 Name:           choab-terminal
 Version:        %{pkg_version}
@@ -32,7 +32,7 @@ agents can spawn panes, send commands, read scrollback and stamp workflow
 checkpoints.
 
 Also included: a folder browser sidebar, running and previous layouts, a visual
-layout builder, 31 built-in themes with a live theme editor, four tab styles and
+layout builder, 8 curated light and dark themes plus system with a live theme editor, four tab styles and
 four header styles. No webview, no tmux.
 
 %prep
@@ -76,5 +76,8 @@ install -m 644 layouts/*.json %{buildroot}%{_datadir}/%{name}/layouts/
 %{_datadir}/%{name}/layouts/*.json
 
 %changelog
+* Fri Dec 18 2026 choab <choab@users.noreply.github.com> - 0.4.8-1
+- Curated 8-theme light/dark catalogue, compiled-in symbolic icons,
+  reorganised preferences and grid-accurate terminal selection.
 * Fri Dec 11 2026 choab <choab@users.noreply.github.com> - 0.4.3-1
 - First packaged release: MIT, tarball, .deb, .rpm and Flatpak bundle.
