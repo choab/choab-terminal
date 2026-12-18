@@ -1,49 +1,95 @@
 # Choab Terminal
 
-A native cross-platform terminal emulator with a folder browser, custom tab and
-header styles, a **`[Main] | [Scrollable Sub-Agents Panel]`** workspace layout,
-synchronized subagent workflow scrollback, live running layouts, a visual layout
-builder, and a built-in theme editor — written in **Rust** (`gtk4-rs` +
-`libadwaita` + `alacritty_terminal`), no webview, no tmux.
+A native terminal emulator built for **many sub-agents at once**: one Brain pane
+on the left, an endlessly scrollable stack of sub-agent panes on the right, and
+a synchronized workflow timeline across all of them. Written in **Rust**
+(`gtk4-rs` + `libadwaita` + `alacritty_terminal`) — no webview, no tmux.
+
+![Choab Terminal showing a Brain pane on the left and 24 sub-agent cards in the scrollable panel on the right](docs/screenshots/subagents-24.png)
+
+*One Brain, **24 sub-agents**, one scrollable panel: compact cards, stable pane
+IDs, quick-jump chips, status dots and workflow checkpoints.*
 
 ---
 
-## Features
+## Sub-agents, as many as your task needs
 
-- **`[Main] | [Scrollable Sub-Agents Panel]` Architecture**
-  - **Left Panel (`Main` / Principal Coordinator)**: The primary coordinator terminal (`👑 main`) occupies the full height on the left side of a draggable horizontal `Gtk.Paned`. When no sub-agents exist yet, `main` fills 100% of the tab width.
-  - **Right Panel (`Scrollable Sub-Agents Panel`)**: As soon as 1 to 30+ sub-agents are spawned (`choab-terminal pane`, `choab_pane`, `choab_send`, or **＋ Sub-Agent**), they appear as full-width stacked terminal cards inside a vertical `Gtk.ScrolledWindow` on the right—never crushed into narrow slivers.
-  - **Sub-Agents Header & Card Controls**: Includes quick-jump chips (`#api`, `#rustDev`, `#tests`, …), a **`↕ Size`** density toggle (*Compact 210px*, *Normal 280px*, *Tall 440px*), per-card **Collapse / Expand (`▾` / `▸`)**, **Promote to Main (`⏮`)**, **Edit ID / Theme (`✎`)**, and **Close (`×`)**.
-- **Manual & Synchronized Subagent Scrollback**
-  - **Manual Terminal Scrolling**: Every terminal (`main` and each sub-agent) has its own interactive vertical `Gtk.Scrollbar`, right-edge minimap drag scrubbing, smooth touchpad/wheel scrolling (with alternate-screen forwarding for TUI apps like `pi`, `less`, `vim`, `htop`), and `Shift+Up/Down/PageUp/PageDown` keyboard scrollback.
-  - **Synchronized Workflow Scrollback (`🔗 Sync Scroll`)**: When enabled, scrolling `main` (or any sub-agent) back to an earlier request or `RESULT` automatically scrolls all sibling sub-agent panes to the matching workflow checkpoint or timestamp.
-  - **Workflow Timeline Bar & In-Terminal Chapter Banners**: Lines starting with `[STEP <id>]`, `TASK`, `REQ`, `QUESTION`, or `RESULT` (or stamped via `choab-terminal mark`) are highlighted with tinted chapter bands, left accent bars, right-edge minimap ticks, and clickable timeline pills (`● T1`, `✔ T2`, `⚑ T3`, `▶ Live`).
-- **Customisable Window & Tabs**
-  - **4 Tab Styles**: *Chrome*, *Underline*, *Pill*, and *Segmented*.
-  - **4 Header Styles**: *Tinted*, *Flat*, *Accent*, and *Glass*.
-  - **Interactive Status Bar**: Bottom bar with active layout, tab/pane counter, clickable `#id` badge, clickable working directory, a **Quick Appearance & Theme Switcher** popover, and zoom level.
-- **Sidebar: Folder Browser, Live & Previous Layouts**
-  - **Files**: Pill breadcrumb navigation, instant folder filter search, and one-click *"New terminal in current folder"* banner.
-  - **Running & Previous Layouts**: Multiple layout sessions stay alive simultaneously in **RUNNING LAYOUTS**. Any closed or previously opened layout is remembered in **PREVIOUS LAYOUTS** (`config.json`) for one-click reopening, alongside **SAVED LAYOUT FILES** (`~/.config/choab-terminal/layouts/*.json`) and **SAVED WORKSPACES**.
-- **8 Curated Light & Dark Themes + System + Live Theme Editor**
-  - Four deep dark themes paired with their four opposite light counterparts, each with hand-tuned header, sidebar, border and accent tones.
-  - Built-in **Theme Editor** in Preferences with colour pickers for background, foreground, accent, cursor, all 16 ANSI colours, and chrome overrides, saved to `~/.config/choab-terminal/themes.json` and hot-reloaded live.
-- **CLI Subagent Relay & Pi Extension**
-  - Drive panes and coordinate visible CLI subagents from any shell, or from Pi through the bundled extension (`extensions/choab-subagents.ts`, installed with `pi install git:github.com/choab/choab-terminal`):
-    - `choab-terminal list`
-    - `choab-terminal pane --id api --cwd ~/proj --cmd bash --title "T1 · working"`
-    - `choab-terminal send api "cargo test" --step T1`
-    - `choab-terminal read api --tail 60`
-    - `choab-terminal title api "T1 · done"`
-    - `choab-terminal mark T1 "Refactor auth" --state task`
-    - `choab-terminal jump T1` / `choab-terminal jump live`
-    - `choab-terminal --demo-workflow`
+Choab Terminal is designed for coordinate-and-delegate workflows where a single
+main terminal keeps a whole team of CLI workers in sight.
+
+- **Brain + Scrollable Sub-Agents Panel** — The principal pane stays pinned on
+  the left; sub-agents land as full-width cards in a vertically scrollable panel
+  on the right. One tab can hold **30+ sub-agents** without squeezing them into
+  unusable slivers.
+- **Every pane has a stable identity** — address panes by short IDs (`api`,
+  `web`, `tests`, `docs`, …) from the CLI, a script or the `＋ Sub-Agent`
+  button. Each card has its own status caption, colour dot, model/theme
+  override, collapse/expand toggle, height cycle and promote-to-Brain button.
+- **Compact or tall, your call** — drag any card's bottom border to resize it,
+  or use the density control to show more cards at once (Compact / Normal /
+  Tall). The header always shows `SUB-AGENTS (N)` and a horizontal strip of
+  quick-jump chips.
+- **Workflow checkpoints across the whole team** — mark stages (`T1`, `T2`, …)
+  with `choab-terminal mark` or milestone prefixes (`[STEP T1]`, `TASK`,
+  `RESULT`, `QUESTION`). The timeline bar and right-edge minimap let you jump
+  every sibling pane to the same checkpoint, or back to live output.
+- **One terminal or a full split tree** — switch a tab to **Terminals Only**
+  (No Brain) mode for a classic 2D split workspace. Tabs and layouts stay alive
+  side by side in **Running Layouts**.
+
+```sh
+# Spawn panes, drive them and mark the shared workflow timeline
+choab-terminal pane api   --cwd ~/proj --title "endpoints"
+choab-terminal pane tests --cwd ~/proj --title "suite"
+choab-terminal send api "run the endpoint checks" --step T1
+choab-terminal mark T2 "all suites green" --state done
+choab-terminal jump T2          # scroll every sub-agent to T2
+choab-terminal jump live        # bring every sub-agent back to the prompt
+```
+
+---
+
+## Curated themes — 8 hand-tuned light & dark pairs
+
+Every built-in theme ships with its own header, sidebar, border and muted
+tones, so the chrome, tab strip and terminals belong to the same visual world.
+Four deep dark themes are paired with their four opposite light counterparts;
+`System` follows the desktop.
+
+![A 2 by 4 grid showing the eight built-in themes with their terminal palettes](docs/screenshots/themes-8.png)
+
+| Dark | Light |
+|---|---|
+| **Sweet Ambar Blue** *(default)* | **GitHub Light** |
+| **Tokyo Night** | **Tokyo Day** |
+| **Dracula** | **Catppuccin Latte** |
+| **Gruvbox Dark** | **Gruvbox Light** |
+
+- **Live theme editor** — colour pickers for background, foreground, accent,
+  cursor, all 16 ANSI colours and chrome overrides, saved to
+  `~/.config/choab-terminal/themes.json` and hot-reloaded as you edit.
+- **4 tab styles** (*Chrome*, *Underline*, *Pill*, *Segmented*) and **4 header
+  styles** (*Tinted*, *Flat*, *Accent*, *Glass*).
+- **Custom symbolic icon set** — `choab-*-symbolic` artwork compiled into the
+  binary, with one stroke weight and corner radius across the whole chrome.
+
+---
+
+## Preferences built for the essentials
+
+Appearance, terminal text, shell behaviour, workspace layout, agents and
+advanced geometry are split into dedicated pages, with the nerdy knobs tucked
+away under **Advanced**. One switch owns the “ask before closing running
+programs” behaviour for panes, tabs and windows.
+
+![Choab Terminal preferences showing the Theme page, options and theme selector](docs/screenshots/preferences.png)
 
 ---
 
 ## Install (prebuilt, no compiler)
 
-Every release is built in CI on Ubuntu 24.04 and ships four files:
+Every release is built in CI on Ubuntu 24.04 and ships four files from the same
+staged tree, so the binary inside every format is byte-identical:
 
 | File | Install with |
 |---|---|
@@ -54,8 +100,8 @@ Every release is built in CI on Ubuntu 24.04 and ships four files:
 
 The tarball is the no-root option: `install.sh` puts the binary in
 `~/.local/bin` (plus the `choab` and `grove` aliases), and installs the desktop
-entry, icon and AppStream metadata under the same prefix (`PREFIX=… ./install.sh`
-to move it). `./uninstall.sh` reverses it.
+entry, icon, AppStream metadata and sample layouts under the same prefix
+(`PREFIX=… ./install.sh` to move it). `./uninstall.sh` reverses it.
 
 Runtime requirements are just GTK 4.12+ and libadwaita 1.5+ — already present
 on Ubuntu 24.04, Fedora 40+, Debian trixie and Arch. The Flatpak bundle brings
@@ -72,7 +118,7 @@ sh scripts/rust-dev.sh run       # compile and launch Choab Terminal
 sh scripts/rust-dev.sh test      # run the choab-core test suite
 ```
 
-To build a portable release tarball in `dist/`:
+To build release artefacts in `dist/`:
 
 ```sh
 sh packaging/build-dist.sh           # dist/choab-terminal-<ver>/ + .tar.gz
@@ -80,12 +126,62 @@ sh packaging/build-packages.sh all   # from that staged tree: .deb, .rpm, .flatp
 sh packaging/build-packages.sh deb   # or just one format
 ```
 
-All four artefacts come from the same staged tree, so the binary in the .deb,
-the .rpm, the Flatpak bundle and the tarball are byte-identical.
-
 Pushing a `v*` tag (`git tag v0.4.8 && git push origin v0.4.8`) makes
-`.github/workflows/release.yml` build that tarball and attach it to a GitHub
-Release, after checking the tag matches `VERSION` in `crates/core/src/config.rs`.
+`.github/workflows/release.yml` build the tarball, `.deb`, `.rpm` and Flatpak
+bundle and attach them to a GitHub Release, after checking the tag matches
+`VERSION` in `crates/core/src/config.rs` and `package.json`.
+
+---
+
+## Features at a glance
+
+- **Workspace**
+  - `[Main] | [Scrollable Sub-Agents Panel]` per tab, with draggable split
+    handle, quick-jump chips, per-card resizing, collapse/expand, promote and
+    close.
+  - Terminals Only (No Brain) mode with a 2D split tree in a scrollable,
+    height-extendable container.
+  - Visual layout builder + raw JSON editor; running layouts stay alive
+    concurrently, previous layouts and saved workspaces reopen in one click.
+- **Terminal**
+  - Native PTY + `alacritty_terminal` VT emulation, truecolor, full selection
+    backed by the grid (scrollback-anchored, drag auto-scroll), copy/paste with
+    bracketed paste, OSC 52 clipboard.
+  - Scrollbars, minimap scrubber, wheel/touchpad scrolling and keyboard
+    scrollback (`Shift+Up/Down/PageUp/PageDown`).
+  - Per-pane theme override, cursor shape/accent/blink, visual bell, font and
+    scale settings.
+- **Sidebar**
+  - Folder browser with breadcrumb pathbar, filter entry and “New terminal in
+    this folder”.
+  - Running layouts, previous layouts, saved layout files and saved workspaces.
+- **Chrome**
+  - 8 curated themes + `System` + live theme editor, 4 tab styles, 4 header
+    styles, interactive status bar with quick theme switcher.
+
+---
+
+## CLI & sub-agent relay
+
+Every pane can be driven from any shell — useful for scripts and visible CLI
+workers:
+
+```sh
+choab-terminal list                        # list panes in the current tab
+choab-terminal pane --id api --cwd ~/proj  # add a pane to your tab
+choab-terminal send api "cargo test" --step T1
+choab-terminal read api --tail 60          # read a pane's recent output
+choab-terminal title api "T1 · working"    # status caption + coloured dot
+choab-terminal mark T1 "Refactor auth" --state task
+choab-terminal stop api                    # send Ctrl+C
+choab-terminal close api                   # close pane (or its tab if alone)
+choab-terminal jump T1 | live              # scroll all sibling panes in sync
+choab-terminal --demo-workflow             # launch a 4-pane demo team
+```
+
+Layouts are JSON files (`--layout-help` shows the schema); see
+[`examples/layouts`](examples/layouts) for ready-made examples, including
+team, web-dev, Java and Vue workspaces.
 
 ---
 
@@ -120,8 +216,9 @@ ln -sf "$PWD/extensions/choab-subagents.ts" ~/.pi/agent/extensions/choab-subagen
 ln -sfn "$PWD/skills/choab-terminal" ~/.agents/skills/choab-terminal
 ```
 
-Do not do both — Pi would load the extension twice and the tool names would collide.
-`npm ci && npx tsc --noEmit && node scripts/check-pi-package.mjs` is what CI runs.
+Do not do both — Pi would load the extension twice and the tool names would
+collide. `npm ci && npx tsc --noEmit && node scripts/check-pi-package.mjs` is
+what CI runs.
 
 ---
 
@@ -134,6 +231,7 @@ choab-terminal/
 ├── crates/
 │   ├── core/                   choab-core: config, 8 curated themes, user themes, layouts (no GTK)
 │   └── choab-terminal/         choab-terminal: GTK4 + libadwaita + alacritty_terminal UI
+│       ├── assets/icons/       choab-*-symbolic SVG set compiled into the binary
 │       ├── src/
 │       │   ├── main.rs         CLI entry, session restore, themes.json file watcher
 │       │   ├── window.rs       multi-layout window, workflow timeline bar, status bar
@@ -144,13 +242,14 @@ choab-terminal/
 │       │   ├── prefs.rs        preferences dialog + live theme editor
 │       │   ├── editor.rs       visual layout builder + raw JSON editor
 │       │   ├── style.rs        dynamic per-theme CSS generator
-│       │   ├── icons.rs        compiled-in choab-*-symbolic icon set (assets/icons/)
+│       │   ├── icons.rs        compiled-in choab-*-symbolic icon set
 │       │   └── paths.rs        runtime mirror paths for `choab-terminal read`
 │       └── style.css           application chrome stylesheet
 ├── extensions/                 Pi extension: the choab_* agent tools (TypeScript)
 ├── skills/choab-terminal/      Pi skill: when and how to drive those tools
 ├── package.json                makes this repo a Pi package (`pi install git:…`)
 ├── examples/layouts/           sample layout JSON files
+├── docs/screenshots/           README screenshots (synthetic demo content)
 ├── docs/                       CLI automation and subagent relay design docs
 ├── scripts/rust-dev.sh         zero-devel build/run/test helper
 ├── packaging/build-dist.sh     staged release tree + portable tarball
